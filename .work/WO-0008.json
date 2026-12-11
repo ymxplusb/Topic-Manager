@@ -7,7 +7,8 @@
     "version": "1.3.2"
   },
   "opened": "2026-10-09",
-  "status": "shipping",
+  "status": "done",
+  "board_review": {"on": "2026-12-10", "by": "Software Engineer (PICR, OP #2227)", "outcome": "done - release shipped", "status_before": "shipping", "evidence": "ship+deploy stamped 0: tag v1.3.2 (a3ca046), pipeline 341, prod .90 upgraded 2026-10-09"},
   "depends_on": [
     "WO-0007"
   ],

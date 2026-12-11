@@ -4,7 +4,8 @@
   "project": "Topic Manager",
   "release": "minor",
   "opened": "2026-08-30",
-  "status": "assuring",
+  "status": "done",
+  "board_review": {"on": "2026-12-10", "by": "Software Engineer (PICR, OP #2227)", "outcome": "done - release shipped", "status_before": "assuring", "evidence": "released as v1.0.3 (f14ed1f8, merged 4c7377b7 2026-09-01); main v1.3.3"},
   "scout": {
     "scope": [
       "install/upgrade-full.sh  NEW, untracked, 1146 lines - the change itself. Must be staged.",
