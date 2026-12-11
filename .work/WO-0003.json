@@ -4,7 +4,8 @@
   "project": "Topic Manager",
   "release": "minor",
   "opened": "2026-09-26",
-  "status": "assuring",
+  "status": "done",
+  "board_review": {"on": "2026-12-10", "by": "Software Engineer (PICR, OP #2227)", "outcome": "done - release shipped", "status_before": "assuring", "evidence": "v1.1.0 cut 2026-09-26, fixed forward as v1.1.1 (tags v1.1.0/v1.1.1 exist); OP #110 Closed"},
   "scout": {
     "method": "grep across naming variants (colour literals via a Python regex scanner over main.css with token blocks :11-55 excluded; env ties via case-insensitive multi-pattern grep over the tree minus .git/.work/.claude/SonarQube reports); python ast for the README audit-action set; read-through of SettingsTab.js, TopBar.js, main.js theme sites, tm/routes.py settings + restart, tm/service_control.py, tm/config.py, tm/models.py, tm/app.py, tm/auth.py, tm/kafka_client.py, polkit rule, both systemd units, nginx site + snippet, upgrade-full.sh baseline/backup/restore blocks, cortex-prod SettingsTab rail + main.css. Latest versions measured live from pypi JSON and registry.npmjs.org 2026-09-26; OSV queried for the two moving pins. No JS language server: the inline-style colour sweep is grep-only (INCOMPLETE for colours composed at runtime).",
     "blast_radius": "product",

@@ -4,7 +4,8 @@
   "project": "Topic Manager",
   "release": "patch",
   "opened": "2026-09-01",
-  "status": "assuring",
+  "status": "done",
+  "board_review": {"on": "2026-12-10", "by": "Software Engineer (PICR, OP #2227)", "outcome": "done - release shipped", "status_before": "assuring", "evidence": "released as v1.0.4 (0ea4b310, merged 4d032674 2026-09-02); main v1.3.3"},
   "scout": {
     "method": "Whole-tree read (64 files, 2576 LOC frontend+backend) - small enough that every Python and JS file was read in full rather than sampled, so call-site claims come from reading, not grep. Version-surface claims are grep across ALL extensions (the contract's own straggler_sweep, both globs). Permission and systemd claims are MEASURED on prod 192.168.202.90 via systemd-run replaying the real unit properties, not inferred from the unit file. Second engine: Luna2024 qwen3-coder:30b completeness audit run on the finished enumeration (ask_local.py exit 0) - 3 of its 10 proposed gaps verified into real hits, 7 dropped as phantoms; see consumers[] marked 'local-model gap'.",
     "blast_radius": "product",
