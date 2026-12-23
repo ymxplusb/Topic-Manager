@@ -74,7 +74,7 @@ SHA-256 of every published wheel of each, and every installer uses `--require-ha
 | MarkupSafe | 3.0.4 | BSD-3-Clause | Jinja2, Werkzeug |
 | cffi | 2.1.1 | MIT | cryptography |
 | pycparser | 3.11 | BSD-3-Clause | cffi |
-| pyasn1 | 0.6.4 | BSD-2-Clause | ldap3 |
+| pyasn1 | 0.6.5 | BSD-2-Clause | ldap3 |
 
 ## Database
 

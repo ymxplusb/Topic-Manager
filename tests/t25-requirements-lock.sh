@@ -461,7 +461,7 @@ _xlock() {
     cmp -s "${TM_REPO_ROOT}/requirements.lock" "${TM_TMP}/c/requirements.lock" && tm_die "the $1 fixture changed nothing"
     case "$1" in
         x20) grep -q '^    --hash=sha256:[0-9a-f]* # regenerated \\$' "${TM_TMP}/c/requirements.lock" || tm_die "x20 fixture: no commented continuation" ;;
-        x21) grep -q '^  pyasn1==0\.4\.8 --hash' "${TM_TMP}/c/requirements.lock" && grep -q '^pyasn1==0\.6\.4 ' "${TM_TMP}/c/requirements.lock" \
+        x21) grep -q '^  pyasn1==0\.4\.8 --hash' "${TM_TMP}/c/requirements.lock" && grep -q '^pyasn1==0\.6\.5 ' "${TM_TMP}/c/requirements.lock" \
                  || tm_die "x21 fixture: not both pyasn1 lines" ;;
         tab) grep -q "^blinker==1\.9\.0$(printf '\t')--hash" "${TM_TMP}/c/requirements.lock" || tm_die "tab fixture: no TAB" ;;
     esac
@@ -501,7 +501,7 @@ x_check_set_reads_pips_set() {
     tm_assert_grep "MISSING from requirements.lock: cffi==2.1.1" "${TM_TMP}/cs-out" "X20: cffi was not reported missing"
     _copy; _xlock x21; _check_set "${TM_TMP}/c"
     tm_assert_rc 1 "$RC" "X21: --check-set passed a lock where pip installs pyasn1 0.4.8: $(cat "${TM_TMP}/cs-out")"
-    tm_assert_grep "MISSING from requirements.lock: pyasn1==0.6.4" "${TM_TMP}/cs-out" "X21: the hidden 0.6.4 was counted as present"
+    tm_assert_grep "MISSING from requirements.lock: pyasn1==0.6.5" "${TM_TMP}/cs-out" "X21: the hidden 0.6.5 was counted as present"
     tm_assert_grep "NOT in the resolved set: pyasn1==0.4.8" "${TM_TMP}/cs-out" "X21: the indented 0.4.8 pip installs was not seen"
 }
 tm_case "x20-x21-check-set-sees-exactly-what-pip-installs" none x_check_set_reads_pips_set
@@ -520,7 +520,7 @@ x_gate_refuses_x20_x21() {
         case "$x" in
             x20) tm_assert_grep "looks like an entry but pip does not read it as one" "${TM_TMP}/out" "X20: the swallowed cffi line was not named" ;;
             x21) tm_assert_grep "pyasn1==0.4.8 is not at column 0" "${TM_TMP}/out" "X21: the indented pyasn1 entry was not named"
-                 tm_assert_grep "looks like an entry but pip does not read it as one" "${TM_TMP}/out" "X21: the swallowed 0.6.4 line was not named" ;;
+                 tm_assert_grep "looks like an entry but pip does not read it as one" "${TM_TMP}/out" "X21: the swallowed 0.6.5 line was not named" ;;
         esac
     done
     # The same harness on the real lock is GREEN, so the red above is the fixture's.
@@ -698,7 +698,7 @@ s_sca_queries_what_pip_installs() {
     _sca_tree "${TM_REPO_ROOT}/requirements.lock"; _sca_run
     tm_assert_rc 0 "$RC" "SCA on the real lock with a clean OSV went red: $(cat "${TM_TMP}/out")"
     tm_assert_grep "16 of 16 requirements.lock entries checked at the version pip installs" "${TM_TMP}/out" "SCA did not account for every lock entry"
-    grep -Eq '^  pyasn1 +0\.6\.4 +.*CLEAN' "${TM_TMP}/out" || _tm_afail "SCA did not query pyasn1 0.6.4 from the real lock"
+    grep -Eq '^  pyasn1 +0\.6\.5 +.*CLEAN' "${TM_TMP}/out" || _tm_afail "SCA did not query pyasn1 0.6.5 from the real lock"
     # A direct pin at the SAME version in requirements.txt and the lock is
     # queried once, whatever its spelling (Flask / flask, PyYAML / pyyaml).
     local p n
@@ -727,7 +727,7 @@ s_sca_queries_what_pip_installs() {
     tm_assert_rc 1 "$RC" "X21: SCA passed a lock from which pip installs pyasn1 0.4.8: $(cat "${TM_TMP}/out")"
     grep -Eq '^  pyasn1 +0\.4\.8 +.*VULNERABLE.*CVE-2026-30922' "${TM_TMP}/out" \
         || _tm_afail "X21: SCA did not query the pyasn1 0.4.8 pip installs: $(cat "${TM_TMP}/out")"
-    grep -Eq '^  pyasn1 +0\.6\.4 ' "${TM_TMP}/out" && _tm_afail "X21: SCA queried the 0.6.4 a comment hides from pip"
+    grep -Eq '^  pyasn1 +0\.6\.5 ' "${TM_TMP}/out" && _tm_afail "X21: SCA queried the 0.6.5 a comment hides from pip"
     tm_assert_grep "16 of 16 requirements.lock entries checked" "${TM_TMP}/out" "X21: the indented entry was not counted"
     _copy; _xlock x20
     _sca_tree "${TM_TMP}/c/requirements.lock"; _sca_run
@@ -823,7 +823,7 @@ elif case == "n02":
 elif case == "n03":
     out = lines[at(b"blinker=="):]; out[0] = b"\xef\xbb\xbf" + out[0]
 elif case == "n04":
-    out = lines[:pa] + [b"pyasn1==0.6\\", b".4 \\"] + lines[pa + 1:]
+    out = lines[:pa] + [b"pyasn1==0.6\\", b".5 \\"] + lines[pa + 1:]
 elif case == "bom":
     out = list(lines); out[0] = b"\xef\xbb\xbf" + out[0]
 elif case == "coding2":
@@ -858,7 +858,7 @@ _nwhy() {
         n01)     echo "requirements.lock line 1: a coding declaration (PEP 263)" ;;
         n02)     echo "requirements.lock line 1: a coding declaration (PEP 263)" ;;
         n03)     echo "requirements.lock starts with a byte-order mark" ;;
-        n04)     echo "requirements.lock line ${PA}: pyasn1==0.6.4 is not written whole on its first line" ;;
+        n04)     echo "requirements.lock line ${PA}: pyasn1==0.6.5 is not written whole on its first line" ;;
         bom)     echo "requirements.lock starts with a byte-order mark" ;;
         utf16)   echo "requirements.lock starts with a byte-order mark" ;;
         coding2) echo "requirements.lock line 2: a coding declaration (PEP 263)" ;;
@@ -912,12 +912,12 @@ n_sbom_reads_the_lock_as_pip_does() {
     tm_assert_grep "requirements.lock does not parse as pip reads it" "${TM_TMP}/out" "N03: not refused as unparseable"
     tm_assert_grep "requirements.lock starts with a byte-order mark" "${TM_TMP}/out" "N03: the BOM was not named"
     _sbom_copy; _nlock n04 "${TM_TMP}/sb/requirements.lock"
-    sed -i 's/^| pyasn1 | 0\.6\.4 |/| pyasn1 | 0.6 |/' "${TM_TMP}/sb/SBOM.md"
+    sed -i 's/^| pyasn1 | 0\.6\.5 |/| pyasn1 | 0.6 |/' "${TM_TMP}/sb/SBOM.md"
     grep -q '^| pyasn1 | 0\.6 |' "${TM_TMP}/sb/SBOM.md" || tm_die "the N04 SBOM edit changed nothing"
     _sbom_run
-    tm_assert_rc 1 "$RC" "N04: an SBOM row of 0.6 for the 0.6.4 pip installs passed: $(cat "${TM_TMP}/out")"
-    tm_assert_grep "pyasn1             SBOM.md says 0.6        requirements.lock says 0.6.4" "${TM_TMP}/out" "N04: the version pip reads (0.6.4) was not the one compared"
-    # N04 with the SBOM row left TRUE (0.6.4) is green here — the SBOM is
+    tm_assert_rc 1 "$RC" "N04: an SBOM row of 0.6 for the 0.6.5 pip installs passed: $(cat "${TM_TMP}/out")"
+    tm_assert_grep "pyasn1             SBOM.md says 0.6        requirements.lock says 0.6.5" "${TM_TMP}/out" "N04: the version pip reads (0.6.5) was not the one compared"
+    # N04 with the SBOM row left TRUE (0.6.5) is green here — the SBOM is
     # right; the split entry is the lock gate's refusal (above).
     _sbom_copy; _nlock n04 "${TM_TMP}/sb/requirements.lock"; _sbom_run
     tm_assert_rc 0 "$RC" "N04 with a true SBOM row went red: $(cat "${TM_TMP}/out")"
@@ -948,7 +948,7 @@ n_consumers_refuse() {
     _sca_tree "${TM_TMP}/c/requirements.lock"; _sca_run
     tm_assert_rc 3 "$RC" "N01: SCA passed a lock from which pip installs pyasn1 0.4.8: $(cat "${TM_TMP}/out")"
     tm_assert_grep "does not parse as pip reads it" "${TM_TMP}/out" "N01: SCA did not say why"
-    grep -Eq '^  pyasn1 +0\.6\.4 ' "${TM_TMP}/out" && _tm_afail "N01: SCA still queried the 0.6.4 pip does not install"
+    grep -Eq '^  pyasn1 +0\.6\.5 ' "${TM_TMP}/out" && _tm_afail "N01: SCA still queried the 0.6.5 pip does not install"
     _copy; _nlock n02 "${TM_TMP}/c/requirements.lock"
     RC=0; "$(tm_python)" "${TM_REPO_ROOT}/tools/lib/lockparse.py" "${TM_TMP}/c/requirements.lock" > "${TM_TMP}/out" 2>"${TM_TMP}/err" || RC=$?
     tm_assert_rc 2 "$RC" "N02 through the command line"
@@ -1015,8 +1015,8 @@ from pip._internal.req.req_file import parse_requirements
 from pip._vendor.packaging.requirements import Requirement
 want = {  # what pip reads from the raw bytes, for the packages the fixture is about
     "n01": {"pyasn1": "0.4.8"}, "n02": {"pyasn1": "0.4.8"}, "n03": {"blinker": "1.9.0"},
-    "n04": {"pyasn1": "0.6.4"}, "bom": {"blinker": "1.9.0"}, "utf16": {"pyasn1": "0.6.4"},
-    "coding2": {"pyasn1": "0.6.4"}, "coding3": {"pyasn1": "0.6.4"}, "crlf": {"pyasn1": "0.6.4"}, "real": {"pyasn1": "0.6.4"},
+    "n04": {"pyasn1": "0.6.5"}, "bom": {"blinker": "1.9.0"}, "utf16": {"pyasn1": "0.6.5"},
+    "coding2": {"pyasn1": "0.6.5"}, "coding3": {"pyasn1": "0.6.5"}, "crlf": {"pyasn1": "0.6.5"}, "real": {"pyasn1": "0.6.5"},
 }
 accepted = {"n04", "crlf", "coding3", "real"}           # the bytes the parser reads (n04 is refused by layout)
 bad = 0
@@ -1042,7 +1042,7 @@ sys.exit(1 if bad else 0)
 PY
     tm_assert_grep "n01      pip reads pyasn1==0.4.8  lockparse REFUSED  OK" "${TM_TMP}/out" "N01 was not measured against pip"
     tm_assert_grep "n02      pip reads pyasn1==0.4.8  lockparse REFUSED  OK" "${TM_TMP}/out" "N02 was not measured against pip"
-    tm_assert_grep "n04      pip reads pyasn1==0.6.4  lockparse read  OK" "${TM_TMP}/out" "N04 was not measured against pip"
+    tm_assert_grep "n04      pip reads pyasn1==0.6.5  lockparse read  OK" "${TM_TMP}/out" "N04 was not measured against pip"
 }
 tm_case "n01-n04-pip-reads-the-raw-bytes-the-parser-refuses" none n_pip_oracle_raw_bytes
 

@@ -121,7 +121,7 @@ from each package's own `dist-info/METADATA` on the deployed host (2026-09-01).
 | blinker | 1.9.0 | MIT | Flask |
 | cffi | 2.1.1 | MIT-0 | cryptography |
 | pycparser | 3.11 | BSD-3-Clause | cffi |
-| pyasn1 | 0.6.4 | BSD-2-Clause | ldap3 |
+| pyasn1 | 0.6.5 | BSD-2-Clause | ldap3 |
 
 Full licence texts ship inside each package's `dist-info` directory in the
 virtual environment at `/opt/topic-manager/venv`.
@@ -183,6 +183,6 @@ License: BSD-3-Clause
 Copyright (c) 2008-2020 Eli Bendersky
 
 ## pyasn1
-Version: 0.6.4
+Version: 0.6.5
 License: BSD-2-Clause
 Copyright (c) 2005-2020 Ilya Etingof
