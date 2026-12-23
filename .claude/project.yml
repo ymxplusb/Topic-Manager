@@ -633,7 +633,7 @@ release:
   tag: "vX.Y.Z on GitLab"
   note: >-
     Tags v1.0.6..v1.0.11 exist. A vX.Y.Z tag runs the ci-templates pipeline
-    (.gitlab-ci.yml, pinned v1.5.3): VERSION == tag, shellcheck, CR check,
+    (.gitlab-ci.yml, pinned v1.5.8): VERSION == tag, shellcheck, CR check,
     data-file parse, tests/run.sh --strict, Sonar, then a git-archive tarball
     and its checksum published to the project's package registry. Nothing is
     deployed. .gitattributes export-ignores .claude/, .work/ and .github/, so
@@ -642,7 +642,7 @@ release:
 
 ci:
   github_actions: none        # .github/workflows/main.yml (a GitHub->GitLab mirror) deleted in v1.1.0
-  gitlab: ".gitlab-ci.yml -> james.rodman/ci-templates v1.5.3, on vX.Y.Z tags"
+  gitlab: ".gitlab-ci.yml -> james.rodman/ci-templates v1.5.8, on vX.Y.Z tags"
   status: >-
     CI runs on TAGS only. Never report "CI passed" for a branch or a commit
     that has not been tagged and whose pipeline you have not read; report
