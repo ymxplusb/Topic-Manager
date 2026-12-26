@@ -790,7 +790,54 @@ def access_as(ctx, user, path):
 
 
 # ── domain: syslog ───────────────────────────────────────────────────────────
-def render_rsyslog(v, ca_path):
+_LEGACY_FORWARD = re.compile(r'(?<![@\w])@@?(?:\([^)]*\))?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::(\d+))?')
+_OMFWD_ACTION = re.compile(r'action\s*\(([^()]*)\)', re.S)
+
+
+def _forward_targets(text):
+    """(host, port) of every forward in one rsyslog file, comments removed:
+    action(type="omfwd" target= port=) and the older `selector @host:port`."""
+    text = '\n'.join('' if l.lstrip().startswith('#') else l for l in text.splitlines())
+    found = set()
+    for body in _OMFWD_ACTION.findall(text):
+        params = {k.lower(): val for k, val in re.findall(r'([A-Za-z_.]+)\s*=\s*"([^"]*)"', body)}
+        if params.get('type', '').lower() == 'omfwd' and params.get('target'):
+            found.add((params['target'].lower(), params.get('port') or '514'))
+    for line in _OMFWD_ACTION.sub('', text).splitlines():
+        for host, port in _LEGACY_FORWARD.findall(line):
+            found.add((host.strip('[]').lower(), port or '514'))
+    return found
+
+
+def host_forwards_to(ctx, v):
+    """The OTHER rsyslog files on this host that forward to the collector this
+    product forwards to, as (read before ours, read after ours). REG-0052: such
+    a rule delivers every audit record a second time."""
+    want = (v['syslog_host'].strip('[]').lower(), v['syslog_port'])
+    own = os.path.basename(RSYSLOG_CONF)
+    before, after = [], []
+    for path in sorted(glob.glob(ctx.p(os.path.join(os.path.dirname(RSYSLOG_CONF), '*.conf')))):
+        name = os.path.basename(path)
+        if name == own:
+            continue
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            if want in _forward_targets(fh.read()):
+                (before if name < own else after).append(name)
+    try:
+        with open(ctx.p(RSYSLOG_MAIN), encoding='utf-8', errors='replace') as fh:
+            # rsyslog.conf itself: what stands above its include of
+            # /etc/rsyslog.d runs before our rule, the rest after it.
+            parts = re.split(r'^\s*(?:\$IncludeConfig|include\s*\().*$', fh.read(), maxsplit=1,
+                             flags=re.M | re.I)
+        for group, part in zip((before, after), parts):
+            if want in _forward_targets(part):
+                group.append(os.path.basename(RSYSLOG_MAIN))
+    except FileNotFoundError:
+        pass
+    return before, after
+
+
+def render_rsyslog(v, ca_path, also_forwarded=()):
     head = HEADER % 'syslog'
     if v['syslog_enabled'] != 'true':
         return (head + '# Remote syslog forwarding is OFF (Settings > Logging > Remote syslog).\n'
@@ -833,6 +880,15 @@ def render_rsyslog(v, ca_path):
         '}',
         'if ($programname == "topic-manager-audit" or $programname == "topic-manager-apply") then {',
         '    call tm_forward',
+    ]
+    if also_forwarded:
+        lines += [
+            '    # This host also forwards to the same collector (%s), so the record' % ', '.join(also_forwarded),
+            '    # ends here: each one arrives once. Its local copies are the audit',
+            '    # database and the journal (journalctl -t topic-manager-audit).',
+            '    stop',
+        ]
+    lines += [
         '}',
         '# nginx lines are forwarded only; the access and error log files are the',
         '# local copy, so they are not written to /var/log/syslog a second time.',
@@ -899,7 +955,15 @@ def plan_syslog(ctx, v):
                 raise ApplyError('verify', 'the syslog user cannot read %s, so rsyslog could '
                                  'not verify the collector' % ca)
         plan.verifies.append(ca_readable)
-    conf = render_rsyslog(v, ca)
+    before, after = host_forwards_to(ctx, v) if enabled else ([], [])
+    conf = render_rsyslog(v, ca, after)
+    if after:
+        plan.details.append('%s forwards to the same collector: audit records end at the Topic '
+                            'Manager rule, so each is delivered once' % ', '.join(after))
+    if before:
+        plan.details.append('%s forwards to the same collector and is read first, so audit records '
+                            'arrive twice: remove that rule or rename the file to sort after %s'
+                            % (', '.join(before), os.path.basename(RSYSLOG_CONF)))
     plan.files += [(ctx.p(RSYSLOG_CONF), conf, 0o644),
                    (ctx.p(NGINX_SYSLOG_SNIPPET), render_nginx_syslog(v), 0o644)]
     plan.dirs.append(sdir)

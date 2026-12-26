@@ -274,7 +274,7 @@ except ValueError:
 from flask import Flask
 with Flask('x').test_request_context('/', environ_base={'REMOTE_ADDR': '203.0.113.9'}):
     print('inside=%s' % audit.log_action(cfg, 'u', 'DELETE', 't')['source'])
-csv = audit.export_audit_csv(cfg).splitlines()
+csv = ''.join(audit.iter_audit_csv(cfg)).splitlines()
 print('header=%s' % csv[0])
 print('csvrow=%s' % [l for l in csv if '198.51.100.4' in l][0])
 print('page=%s' % sorted(audit.get_audit_log(cfg)['entries'][0]))
@@ -392,14 +392,14 @@ print('rows=%s' % rows(\"SELECT action, detail, outcome FROM audit_log WHERE act
 # WO-0006 af2: the row is written AFTER the read, and a read that FAILS is a
 # failure row, not the success row it used to be (written first, then the read
 # raised). The read itself is broken here; the audit store is not.
-real_get, real_csv = audit.get_audit_log, audit.export_audit_csv
+real_get, real_csv = audit.get_audit_log, audit.iter_audit_csv
 def boom(*a, **k): raise OSError('disk I/O error')
-audit.get_audit_log = boom; audit.export_audit_csv = boom
+audit.get_audit_log = boom; audit.iter_audit_csv = boom
 r = c.get('/api/audit?page=2&per_page=5')
 print('readfail=%d %s %s' % (r.status_code, r.get_json().get('code'), 'disk' in r.get_data(as_text=True)))
 r = c.get('/api/audit/export')
 print('exportfail=%d %s' % (r.status_code, r.get_json().get('code')))
-audit.get_audit_log, audit.export_audit_csv = real_get, real_csv
+audit.get_audit_log, audit.iter_audit_csv = real_get, real_csv
 print('failrows=%s' % rows(\"SELECT action, detail, outcome FROM audit_log WHERE outcome = 'failure' AND action IN ('AUDIT_READ','AUDIT_EXPORT') ORDER BY id\"))
 d = db(); d.execute(\"CREATE TRIGGER t_broken BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'broken'); END\"); d.commit(); d.close()
 r = c.get('/api/audit/export')

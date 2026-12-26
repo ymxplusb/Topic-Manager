@@ -1,6 +1,6 @@
 # Jarvis Topic Manager — Installation Guide
 
-**Version:** 1.3.3
+**Version:** 1.3.4
 **Applies to:** a FRESH install on a clean Ubuntu Server 24.04 LTS host — including a
 STIG-hardened host with FIPS mode enabled — online or air-gapped.
 
@@ -266,13 +266,14 @@ sha256sum -c topic-manager-offline-<version>.tar.gz.sha256
 sha256sum topic-manager-offline-<version>.tar.gz      # must equal the out-of-band value
 sudo install -d -m 700 -o root -g root /var/lib/topic-manager/install-src
 sudo tar xzf topic-manager-offline-<version>.tar.gz -C /var/lib/topic-manager/install-src --strip-components=1
-sudo bash /var/lib/topic-manager/install-src/install.sh \
+sudo bash /var/lib/topic-manager/install-src/install.sh --offline \
     --ldap-url ldaps://dc1.example.org:636 --ldap-base-dn "DC=example,DC=org" \
     --ldap-group "CN=Kafka-Admins,OU=Groups,DC=example,DC=org" --server-name topics.example.org \
     --syslog-host logs.example.org        # or --no-remote-syslog (v1.3.0: one of the two)
 ```
 
-With no network, `install.sh` uses the bundle's `.deb`s as a private apt **repository**: apt's
+`--offline` installs from the bundle alone, also on a host that can reach the internet, and is
+refused before anything changes if a part of the bundle is missing. `install.sh` uses the bundle's `.deb`s as a private apt **repository**: apt's
 own resolver installs only the missing top-level packages, nothing is downloaded, and the
 temporary apt configuration (its own sources **and** preferences; the host's
 `sources.list.d` and `preferences.d` are not read) is removed afterwards, on success or failure.
@@ -311,7 +312,7 @@ Vue from the bundle, hash-verified.
 
 1. Sets `umask 0022` for its own run (a STIG host's 077 would leave the venv and frontend
    unreadable to the service and nginx); every sensitive file is then given its mode explicitly.
-2. Detects online/offline.
+2. Detects online/offline (`--offline` skips the test and uses the bundle only).
 3. On a host with no `config.yaml`, collects the directory settings (flags, else prompts) —
    **before** anything is installed, so a missing value stops an untouched host.
 4. Installs any missing runtime package: `python3 python3-venv nginx polkitd rsync sudo curl
@@ -549,12 +550,12 @@ sudo bash install/upgrade-full.sh --repo-url <your-git-url> --repo-branch v<next
 # *Offline (air-gapped) upgrade* for the checksum and staging steps). Every step takes
 # --offline and is run from the staged tree, by its absolute path:
 sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --audit-only --offline --syslog-host <collector>
-#   exit 0 clear / 1 warnings only (proceed if each is a change this release makes) / 2 blockers
+#   exit 0 clear / 1 warnings only (README Step 3 says which are safe to go past) / 2 blockers
 sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --backup-only --offline
 sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --offline --syslog-host <collector>
 # a runtime package the new release needs and the air-gapped host lacks (v1.2.0:
 # rsyslog-openssl, for Remote syslog over TLS) — from the same bundle, nothing else changed:
-sudo bash /var/lib/topic-manager/offline-src/install.sh --packages-only
+sudo bash /var/lib/topic-manager/offline-src/install.sh --packages-only --offline
 ```
 
 **Run the upgrade (and a `--restore`) detached, with a log file**, so a dropped SSH session
@@ -574,5 +575,9 @@ above say why; a failed upgrade has already rolled back; for `--restore`, 1 is
 killed outright — read the log.
 `install.sh` and the upgrade WAIT for the package lock (up to 600 s, `TM_DPKG_LOCK_WAIT_S`),
 naming the process that holds it — on an air-gapped host usually unattended-upgrades.
+
+A `--restore` also puts back the restore point's audit database: rows written since are lost from
+the host (README.md → *Rolling back*). After any upgrade follow README's Step 6 checklist; if it
+printed `REBOOT REQUIRED`, reboot.
 
 See README.md → *Upgrading* and `install/README.md`.

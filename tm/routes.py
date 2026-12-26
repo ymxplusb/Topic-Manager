@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from flask import Blueprint, request, jsonify, session, current_app, make_response, g
+from flask import Blueprint, request, jsonify, session, current_app, stream_with_context, g
 from werkzeug.formparser import parse_form_data
 
 from . import auth, kafka_client, audit, service_control, settings_schema
@@ -884,9 +884,38 @@ def test_cluster(cluster_id):
 # Every authenticated user is a Kafka admin by design (contract principle), so
 # these routes carry no extra role check — require_auth IS the gate. What they
 # do carry is an audit entry per change, with the before and after state.
-def _persist(clusters):
-    """Write the list atomically. The next _cfg() re-reads it from disk."""
-    cluster_store.save_clusters(clusters)
+# Each reads, decides and saves inside cluster_store.change(), which holds the
+# store's lock: a list read outside it may already be out of date (REG-0023).
+def _store_busy(exc):
+    log.error('cluster store busy: %s', exc)
+    return jsonify({'error': 'Another cluster change is still being saved, so nothing was '
+                             'changed. Try again in a moment.',
+                    'code': 'cluster_store_busy'}), 503
+
+
+def cluster_change(f):
+    """Runs a cluster write route inside cluster_store.change(). The route is
+    given the change as its first argument and returns (response, record).
+    `record` is None for a refusal; for a change that was made it is
+    (what, write): `write` adds the audit row, after the lock is released, and
+    `what` names the change in the 500 that says it WAS made if that fails."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        try:
+            with cluster_store.change() as txn:
+                response, record = f(txn, *args, **kwargs)
+        except cluster_store.ClusterStoreBusy as exc:
+            return _store_busy(exc)
+        if record is None:
+            return response
+        what, write = record
+        try:
+            row = write()
+        except audit.AuditUnavailable as exc:
+            return _audit_failed_after(what, exc)
+        log.info('%s id=%s user=%s', row['action'], row['target'], row['user'])
+        return response
+    return decorated
 
 
 def _only_one_active(clusters, active_id):
@@ -899,107 +928,100 @@ def _only_one_active(clusters, active_id):
 @bp.route('/clusters', methods=['POST'])
 @require_auth
 @audit_gate
-def create_cluster():
+@cluster_change
+def create_cluster(txn):
     data, err = _parse_json_body()
     if err:
-        return err
+        return err, None
     existing = _cfg().get('clusters', [])
     try:
         cluster = cluster_store.validate(data, existing, cluster_id=None)
-        cluster = cluster_store.apply_material(cluster, data, previous=None)
+        cluster = cluster_store.apply_material(cluster, data, txn, previous=None)
     except cluster_store.ClusterError as exc:
-        return _cluster_invalid(exc)
+        return _cluster_invalid(exc), None
 
     updated = [dict(c) for c in existing] + [cluster]
     if cluster['active'] or len(updated) == 1:
         _only_one_active(updated, cluster['id'])
-    _persist(updated)
+    txn.save(updated)
 
-    user = session['user']['username']
-    try:
-        audit.log_action(_cfg(), user, 'CLUSTER_CREATE', cluster['id'],
-                         'after: %s' % cluster_store.audit_detail(cluster),
-                         cluster['id'])
-    except audit.AuditUnavailable as exc:
-        return _audit_failed_after('The cluster profile %s' % cluster['id'], exc)
-    log.info('CLUSTER_CREATE id=%s user=%s', cluster['id'], user)
-    return jsonify({'ok': True, 'cluster': cluster_store.public_view(cluster)}), 201
+    return ((jsonify({'ok': True, 'cluster': cluster_store.public_view(cluster)}), 201),
+            ('The cluster profile %s' % cluster['id'],
+             lambda: audit.log_action(
+                 _cfg(), session['user']['username'], 'CLUSTER_CREATE', cluster['id'],
+                 'after: %s' % cluster_store.audit_detail(cluster),
+                 cluster['id'])))
 
 
 @bp.route('/clusters/<cluster_id>', methods=['PUT'])
 @require_auth
 @audit_gate
-def update_cluster(cluster_id):
+@cluster_change
+def update_cluster(txn, cluster_id):
     data, err = _parse_json_body()
     if err:
-        return err
+        return err, None
     existing = _cfg().get('clusters', [])
     previous = get_cluster_by_id({'clusters': existing}, cluster_id)
     if not previous:
-        return jsonify({'error': 'Cluster not found'}), 404
+        return (jsonify({'error': 'Cluster not found'}), 404), None
 
     # The id is the routing key: session['active_cluster'] holds it and every
     # generated cert filename is derived from it. Renaming through this route
     # would orphan both, so it is refused rather than silently accepted.
     if str(data.get('id') or cluster_id) != cluster_id:
-        return jsonify({'error': 'A cluster id cannot be changed. Create a new '
-                                 'profile and delete this one.'}), 400
+        return (jsonify({'error': 'A cluster id cannot be changed. Create a new '
+                                  'profile and delete this one.'}), 400), None
 
     try:
         cluster = cluster_store.validate(data, existing, cluster_id=cluster_id)
-        cluster = cluster_store.apply_material(cluster, data, previous=previous)
+        cluster = cluster_store.apply_material(cluster, data, txn, previous=previous)
     except cluster_store.ClusterError as exc:
-        return _cluster_invalid(exc)
+        return _cluster_invalid(exc), None
 
     updated = [cluster if c.get('id') == cluster_id else dict(c) for c in existing]
     if cluster['active']:
         _only_one_active(updated, cluster['id'])
     elif not any(c.get('active') for c in updated):
         _only_one_active(updated, updated[0]['id'])
-    _persist(updated)
+    txn.save(updated)
 
-    user = session['user']['username']
-    try:
-        audit.log_action(_cfg(), user, 'CLUSTER_UPDATE', cluster_id,
-                         'before: %s | after: %s'
-                         % (cluster_store.audit_detail(previous),
-                            cluster_store.audit_detail(cluster)),
-                         cluster_id)
-    except audit.AuditUnavailable as exc:
-        return _audit_failed_after('The change to cluster profile %s' % cluster_id, exc)
-    log.info('CLUSTER_UPDATE id=%s user=%s', cluster_id, user)
-    return jsonify({'ok': True, 'cluster': cluster_store.public_view(cluster)})
+    return (jsonify({'ok': True, 'cluster': cluster_store.public_view(cluster)}),
+            ('The change to cluster profile %s' % cluster_id,
+             lambda: audit.log_action(
+                 _cfg(), session['user']['username'], 'CLUSTER_UPDATE', cluster_id,
+                 'before: %s | after: %s'
+                 % (cluster_store.audit_detail(previous),
+                    cluster_store.audit_detail(cluster)),
+                 cluster_id)))
 
 
 @bp.route('/clusters/<cluster_id>', methods=['DELETE'])
 @require_auth
 @audit_gate
-def delete_cluster(cluster_id):
+@cluster_change
+def delete_cluster(txn, cluster_id):
     existing = _cfg().get('clusters', [])
     previous = get_cluster_by_id({'clusters': existing}, cluster_id)
     if not previous:
-        return jsonify({'error': 'Cluster not found'}), 404
+        return (jsonify({'error': 'Cluster not found'}), 404), None
     if len(existing) == 1:
-        return jsonify({'error': 'The last cluster profile cannot be deleted — '
-                                 'every topic and consumer-group view resolves '
-                                 'through one.'}), 409
+        return (jsonify({'error': 'The last cluster profile cannot be deleted — '
+                                  'every topic and consumer-group view resolves '
+                                  'through one.'}), 409), None
 
     updated = [dict(c) for c in existing if c.get('id') != cluster_id]
     if not any(c.get('active') for c in updated):
         _only_one_active(updated, updated[0]['id'])
-    _persist(updated)
-    for field in cluster_store.CERT_FIELDS:
-        cluster_store.discard_cert(previous.get(field))
+    txn.replaced += [previous[f] for f in cluster_store.CERT_FIELDS if previous.get(f)]
+    txn.save(updated)
 
-    user = session['user']['username']
-    try:
-        audit.log_action(_cfg(), user, 'CLUSTER_DELETE', cluster_id,
-                         'before: %s' % cluster_store.audit_detail(previous),
-                         cluster_id)
-    except audit.AuditUnavailable as exc:
-        return _audit_failed_after('The deletion of cluster profile %s' % cluster_id, exc)
-    log.info('CLUSTER_DELETE id=%s user=%s', cluster_id, user)
-    return jsonify({'ok': True})
+    return (jsonify({'ok': True}),
+            ('The deletion of cluster profile %s' % cluster_id,
+             lambda: audit.log_action(
+                 _cfg(), session['user']['username'], 'CLUSTER_DELETE', cluster_id,
+                 'before: %s' % cluster_store.audit_detail(previous),
+                 cluster_id)))
 
 
 @bp.route('/clusters/active', methods=['PUT'])
@@ -1317,17 +1339,39 @@ def _audit_read_failed(cfg, action, detail, exc):
 @bp.route('/audit/export', methods=['GET'])
 @require_auth
 def export_audit():
+    """The whole trail as CSV, streamed in pages (REG-0024): the table may hold
+    audit_max_rows rows, and building it in memory took a worker down with it.
+    The first page is read BEFORE the audit row and the 200, so a database that
+    cannot be read is still a 500."""
     cfg = _cfg()
     try:
-        csv_data = audit.export_audit_csv(cfg)
-        detail = 'CSV export of %d row(s)' % audit.count_rows(cfg)
+        rows = audit.count_rows(cfg)
+        pages = audit.iter_audit_csv(cfg)
+        first = next(pages)
     except Exception as exc:
         return _audit_read_failed(cfg, 'AUDIT_EXPORT', 'CSV export', exc)
+    user = session['user']['username']
     try:
-        audit.log_action(cfg, session['user']['username'], 'AUDIT_EXPORT', 'audit_log', detail, '')
+        audit.log_action(cfg, user, 'AUDIT_EXPORT', 'audit_log',
+                         'CSV export of %d row(s)' % rows, '')
     except audit.AuditUnavailable as exc:
         return _audit_unavailable(exc)
-    resp = make_response(csv_data)
+
+    def body():
+        yield first
+        try:
+            yield from pages
+        except Exception as exc:
+            # The 200 is already sent. Raising ends the connection without the
+            # final chunk, so the browser reports a failed download instead of
+            # keeping a short file that looks complete.
+            log.exception('AUDIT_EXPORT stopped part way')
+            audit.log_action(cfg, user, 'AUDIT_EXPORT', 'audit_log',
+                             'CSV export stopped part way: %s' % type(exc).__name__, '',
+                             best_effort=True, outcome='failure')
+            raise
+
+    resp = current_app.response_class(stream_with_context(body()), mimetype='text/csv')
     resp.headers['Content-Type'] = 'text/csv'
     resp.headers['Content-Disposition'] = 'attachment; filename="topic-manager-audit.csv"'
     return resp

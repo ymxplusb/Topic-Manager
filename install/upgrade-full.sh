@@ -552,12 +552,49 @@ PYVENV
 lock_down_venv() {   # lock_down_venv <venv>
     local v="$1" bad
     [[ -d "$v" && ! -L "$v" ]] || { echo "${v} is not a directory"; return 1; }
+    # REG-0087 (v1.3.4): the walk below never follows a link, so a directory
+    # that IS a link (bin -> somewhere writable) would be left as it was found
+    # and pass. python3 -m venv makes exactly one, lib64 -> lib.
+    bad="$(find "$v" -type l \( -xtype d -o -path "${v}/bin" -o -path "${v}/lib" \) ! -path "${v}/lib64" -print -quit)" \
+        || { echo "find failed on ${v}"; return 1; }
+    [[ -z "$bad" ]] || { echo "${bad} is a link to a directory; the venv must hold its own"; return 1; }
+    if [[ -L "${v}/lib64" && "$(readlink -- "${v}/lib64")" != lib ]]; then
+        echo "${v}/lib64 is a link to something other than lib"; return 1
+    fi
+    root_owned_tree "$v"
+}
+
+# root_owned_tree <path> — a directory tree or one file: owner root:root,
+# directories 0755, files 0755 if any execute bit is set else 0644, links
+# themselves and never their targets. 1 + the reason on stdout.
+root_owned_tree() {   # root_owned_tree <path>
+    local v="$1" bad
+    [[ -e "$v" && ! -L "$v" ]] || { echo "${v} is missing or a link"; return 1; }
     chown -R -h root:root -- "$v" || { echo "chown -R root:root failed on ${v}"; return 1; }
     find "$v" -type d -exec chmod 0755 {} + || { echo "chmod failed on the directories of ${v}"; return 1; }
     find "$v" -type f -perm /111 -exec chmod 0755 {} + || { echo "chmod failed on the executables of ${v}"; return 1; }
     find "$v" -type f ! -perm /111 -exec chmod 0644 {} + || { echo "chmod failed on the files of ${v}"; return 1; }
-    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)"
+    # REG-0088 (v1.3.4): a find that FAILED found nothing either.
+    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" \
+        || { echo "find failed on ${v}"; return 1; }
     [[ -z "$bad" ]] || { echo "${bad} is not root:root and closed to group/other writes"; return 1; }
+}
+
+# lock_down_app_home <app-home> <app-user> — REG-0085 (v1.3.4): the directory
+# and the code in it are ROOT's. Until v1.3.3 the service account owned
+# /opt/topic-manager itself, and whoever owns a directory can rename what is in
+# it, so the root-owned venv could be moved away and replaced. The account
+# keeps data/ and logs/, the two places the unit lets the service write; it
+# reads the rest through its group. 1 + the reason on stdout.
+lock_down_app_home() {   # lock_down_app_home <app-home> <app-user>
+    local h="$1" u="$2" p why
+    [[ -d "$h" && ! -L "$h" ]] || { echo "${h} is not a directory"; return 1; }
+    # The directory first: from here on nobody but root can swap an entry.
+    chown -h "root:${u}" -- "$h" || { echo "chown failed on ${h}"; return 1; }
+    chmod 0750 -- "$h" || { echo "chmod failed on ${h}"; return 1; }
+    for p in "${h}/tm" "${h}/wsgi.py"; do
+        why="$(root_owned_tree "$p")" || { echo "$why"; return 1; }
+    done
 }
 # <<< v1.3.3 venv tooling and drift
 # Where a retired unit's RuntimeDirectory= lives (remove_retired_runtime).
@@ -1012,7 +1049,7 @@ safe_install_dir() {   # safe_install_dir <mode> <owner> <group> <path>
     # THROUGH FILE DESCRIPTORS (round 4, sec-review TM-SEC-002, CWE-367). The
     # old guard checked [[ -L ]] and then ran install -d, which resolves the
     # path AGAIN and chmods/chowns whatever is there by then: a window in
-    # which the service account (it owns ${APP_HOME}) could swap the
+    # which the service account (it owned ${APP_HOME} until v1.3.3) could swap the
     # directory, or any directory ABOVE it, for a symlink. Here every
     # component from / is opened relative to its parent's descriptor with
     # O_NOFOLLOW, and fchown/fchmod act on the descriptor that was opened, so
@@ -2405,6 +2442,17 @@ if [[ -f "${APP_HOME}/data/tm.db" ]]; then
     fi
 fi
 
+# v1.3.4 (REG-0085) takes the code away from the service account. A WARN for
+# the same reason as tm.db: the upgrade itself is the fix.
+if [[ -d "$APP_HOME" ]]; then
+    HOME_OWNER_NOW="$(stat -c '%U' "$APP_HOME" 2>/dev/null || echo '?')"
+    if [[ "$HOME_OWNER_NOW" == root ]]; then
+        row PASS "application folder owner" "root"
+    else
+        row WARN "application folder owner" "${HOME_OWNER_NOW} — this upgrade makes ${APP_HOME} and the code in it root's; data/ and logs/ stay the service account's"
+    fi
+fi
+
 echo
 echo "  ── venv packages (v1.3.3: exactly the lock, pip included)"
 # The INSTALLED venv against the lock of the release this script belongs to.
@@ -3529,9 +3577,9 @@ success "Re-applied recorded ownership/mode on ${RESTORED_N} paths"
 # other recorded path keeps the mode the replay gave it.
 normalise_frontend_ownership "$FRONTEND_DIR" "$WEB_USER"
 
-chown -R "${APP_USER}:${APP_USER}" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py"
-apply_baseline "${APP_HOME}/tm"     "$APP_USER" "$APP_USER" 755
-apply_baseline "${APP_HOME}/wsgi.py" "$APP_USER" "$APP_USER" 644
+# REG-0085 (v1.3.4): NOT the recorded owner either. Every host up to v1.3.3
+# recorded /opt/topic-manager, tm/ and wsgi.py as the service account's.
+APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || fail "The application code could not be made root-owned: ${APP_LOCK}"
 # REG-0078 (v1.3.3): NOT the recorded owner. Since v1.0.3 this chowned the
 # venv -R to the service account (only the directory itself was then put
 # back), so the account could rewrite its own code. The venv is root's, like
@@ -3678,6 +3726,12 @@ for _dbp in "${APP_HOME}/data:700" "${APP_HOME}/data/tm.db:600"; do
         printf '      %-14s %-3s %s  OK\n' "mode" "${_dbp##*:}" "${_dbp%:*}"
     else
         warn "      ${_dbp%:*} is ${_got}, expected ${_dbp##*:} ${APP_USER}"
+        PERM_FAIL=$((PERM_FAIL+1))
+    fi
+done
+for _p in "$APP_HOME" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py" "$VENV"; do
+    if can_access "$APP_USER" -w "$_p"; then
+        warn "      ${APP_USER} can WRITE ${_p} (its own code); expected not"
         PERM_FAIL=$((PERM_FAIL+1))
     fi
 done

@@ -5,6 +5,60 @@ Copyright (c) 2025-2026 James Rodman. All Rights Reserved.
 
 ---
 
+## [1.3.4] — 2026-12-26
+
+A patch release: bug fixes, a forced offline install and tighter file ownership. No schema or
+configuration change. On a 1.3.3 or older host `--audit-only` shows two new WARNs that the upgrade
+itself fixes: `application folder owner`, and `venv` for pyasn1.
+
+### Fixed
+
+- **Two cluster changes saved at the same moment are both kept (REG-0023).** Each worker read the
+  profile list, changed its copy and saved it, so the later save dropped the earlier change. A
+  change now holds a lock from the read to the save. If the lock is held for over 10 seconds the
+  request is refused with 503 `cluster_store_busy` and nothing is changed.
+- **Replacing a cluster certificate completes or changes nothing (REG-0039).** The old file was
+  deleted before the profile was saved, so a failed save left a profile naming a missing file.
+- **Audit records reach the collector once (REG-0052).** Where another rsyslog rule on the host
+  forwards to the same address and port, an audit record now ends at Topic Manager's own rule. On
+  such a host it is no longer also written to `/var/log/syslog` or sent on to that rule's other
+  collectors; the journal and the audit database keep the local copies. A rule that rsyslog reads
+  before ours cannot be stopped from here, and the apply result says so.
+- **The audit CSV export is sent in pages (REG-0024)** of 1,000 rows instead of being built in
+  memory, up to 5,000,000 rows. If the database fails part way the download breaks off and is
+  recorded as a failure, so a short file cannot pass for a whole one.
+
+### Added
+
+- **`install.sh --offline` (REG-0034)** installs from the bundle alone, also where the internet is
+  reachable. Until now such a host ignored the bundle. A missing part of the bundle is refused
+  before anything changes.
+
+### Security
+
+- **pyasn1 0.6.4 -> 0.6.5 (OP#3071).** pyasn1 is pulled in by ldap3, which the directory
+  sign-in uses. 0.6.5 fixes four HIGH denial-of-service advisories: CVE-2026-119194,
+  CVE-2026-119195, CVE-2026-119196 and CVE-2026-119197. Whether the application can reach the
+  affected code was not assessed. On a 1.3.3 host `--audit-only` shows a `venv` WARN for
+  pyasn1; the upgrade fixes it.
+
+- **`/opt/topic-manager` and the code in it belong to root (REG-0085).** The service account owned
+  the directory, so it could rename the root-owned venv away and put its own there. It now owns only
+  `data/` and `logs/`. Both installers then check, as that account, that it cannot write the rest.
+- **The venv lock-down refuses a linked directory (REG-0087)**, such as `bin` pointing somewhere
+  writable, and **a `find` that fails is a failure (REG-0088)**, not "nothing found".
+
+### Changed
+
+- **Upgrades from 1.0.0 to 1.0.5 are out of support (REG-0053).** They still run, but roll back
+  with a VM snapshot. 1.0.6 and later are unchanged.
+- **Documentation:** which `--audit-only` warnings are safe to go past (REG-0062), that a rollback
+  loses the audit rows written since the restore point (REG-0063), the reboot after an offline
+  upgrade (REG-0074), and the full offline upgrade steps printed by `prepare-offline.sh` (REG-0061).
+- **The release pipeline scans `requirements.lock` (OP#3068).** ci-templates v1.5.3 -> v1.5.8:
+  the older template read only `requirements.txt`, so a vulnerable transitive pin did not
+  stop a tag.
+
 ## [1.3.3] — 2026-10-09
 
 A patch release: the application's venv no longer carries an unpinned, unscanned pip. No

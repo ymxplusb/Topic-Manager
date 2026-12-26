@@ -245,7 +245,8 @@
       "finding": "concurrent cluster-profile writes from different gunicorn workers can lose one update (read-modify-write without a lock; the atomic rename only prevents truncation)",
       "where": "tm/routes.py cluster create/update/delete, tm/clusters.py _persist",
       "disposition": "deferred (outside the round-4 brief): an inter-process lock (fcntl on clusters.d) across reload-validate-replace, or a revision compare-and-swap with 409",
-      "status": "open"
+      "status": "closed",
+      "closed_by": "v1.3.4 (OP#4121): cluster_store.change(): flock on clusters.d held from the read to the save; t56 forks eight writers."
     },
     {
       "id": "REG-0024",
@@ -255,7 +256,8 @@
       "finding": "GET /api/audit/export materialises the whole audit table (fetchall + StringIO) for any authenticated user; up to audit_max_rows (default 5,000,000)",
       "where": "tm/audit.py export_audit_csv, tm/routes.py export_audit",
       "disposition": "deferred: stream the CSV in bounded chunks. The paged list (per_page 1..500, page >= 1) was fixed in round 4",
-      "status": "open"
+      "status": "closed",
+      "closed_by": "v1.3.4 (OP#4121): audit.iter_audit_csv: keyset pages of 1,000 rows, streamed; a mid-stream failure breaks the download and is a failure row; t56."
     },
     {
       "id": "REG-0025",
@@ -354,12 +356,13 @@
     {
       "id": "REG-0034",
       "severity": "Medium",
-      "status": "open",
+      "status": "closed",
       "source": "clean-room FRESH install of released v1.2.0 on tm-qc (stig-fips), 2026-09-30",
       "finding": "install.sh chooses online vs offline by probing pypi.org (install.sh:918) with no flag to force offline; INSTALL §5b / install/README present the bundle as THE offline install without saying so. On a host with internet the bundle is silently ignored. Offline FRESH install therefore never proven (tm-qc turned out NOT air-gapped).",
       "where": "install.sh:918; docs/INSTALL.md §5b; install/README.md",
       "repro": "tm-qc stig-fips (has internet): install.sh from the staged bundle logs 'Install mode: ONLINE' and pulls debs/wheels from the internet",
-      "closes_when": "install.sh --offline forces bundle-only (fails if anything is missing), docs say so, and a fresh install on a host with egress blocked passes"
+      "closes_when": "install.sh --offline forces bundle-only (fails if anything is missing), docs say so, and a fresh install on a host with egress blocked passes",
+      "closed_by": "v1.3.4 (OP#4121): install.sh --offline: no probe, bundle checked before any change; t56. The offline install on a real host is recorded on OP#4121."
     },
     {
       "id": "REG-0035",
@@ -408,13 +411,14 @@
     {
       "id": "REG-0039",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "date": "2026-10-03",
       "source": "WO-0006 assure-fix-2 (builder, 2026-10-03); both review engines",
       "finding": "Cluster certificate replacement is not transactional: the new files are written and the profile updated in separate steps, so a failure between them can leave a profile pointing at certificate files that were replaced (or removed) with no rollback. Pre-existing (not introduced by v1.3.0).",
       "where": "tm/clusters.py:400, tm/clusters.py:428",
       "why": "Registered, not fixed, by the coordinator's ruling for round assure-fix-2: pre-existing, outside the v1.3.0 scope.",
-      "closes_when": "a certificate replacement either completes (files and profile) or leaves the previous files and profile byte-identical, with a test that fails the step between them"
+      "closes_when": "a certificate replacement either completes (files and profile) or leaves the previous files and profile byte-identical, with a test that fails the step between them",
+      "closed_by": "v1.3.4 (OP#4121): apply_material deletes nothing; change() removes the new files if the profile was not saved, the old ones if it was; t56 fails the step between them."
     },
     {
       "id": "REG-0040",
@@ -544,29 +548,32 @@
     {
       "id": "REG-0052",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "prod deploy v1.3.0 on .90, 2026-10-04",
       "finding": "Audit records arrive in Graylog DevNet TWICE: the product's rsyslog drop-in forwards topic-manager-audit/apply + tm_nginx_* to 192.168.202.12:5555, and the host's pre-existing /etc/rsyslog.d/61-graylog-multi.conf forwards *.* to the same input. Probe TMDEPLOYPROBE1791076694 found 2x.",
       "where": "rsyslog drop-in written by tm-apply syslog apply",
-      "closes_when": "the product's forward ends with `stop` (or detects an existing catch-all to the same target) and a test asserts single delivery"
+      "closes_when": "the product's forward ends with `stop` (or detects an existing catch-all to the same target) and a test asserts single delivery",
+      "closed_by": "v1.3.4 (OP#4121): tm-apply finds another rule forwarding to the same host and port and ends the audit rule with stop; t56."
     },
     {
       "id": "REG-0053",
       "severity": "Low",
-      "status": "open",
+      "status": "accepted",
       "source": "WO-0007 builder (v1.3.1), 2026-10-09",
       "finding": "Hosts reporting tm/VERSION 1.0.0, 1.0.2, 1.0.3, 1.0.4 or 1.0.5 (releases v1.0.0-v1.0.5, which have no git tags) still have no shipped list: a rollback to their restore point retires nothing and ends RESTORE INCOMPLETE with the list (the pre-v1.3.1 behaviour for 1.0.6). Their release commits lay down subsets of LEGACY_ARTEFACTS (1.0.0: unit, wants link, site, sites-enabled link; +logrotate from 1.0.2; +header snippet 1.0.3; +nginx-test unit and polkit rule 1.0.4/1.0.5), and tm/VERSION 1.0.0 is reported by 1.0.0, 1.0.1 and the 1.0.2 release commit 29671b1.",
       "where": "install/upgrade-full.sh LEGACY_VERSIONS/LEGACY_ARTEFACTS, legacy_artefacts; t45 l_legacy_list_is_the_tags",
-      "closes_when": "per-version shipped lists for 1.0.0-1.0.5, each re-derived by t45 from a named, immutable reference (tag the release commits, or pin their 40-hex ids), and a rollback case per list; or a decision that pre-1.0.6 hosts are out of support"
+      "closes_when": "per-version shipped lists for 1.0.0-1.0.5, each re-derived by t45 from a named, immutable reference (tag the release commits, or pin their 40-hex ids), and a rollback case per list; or a decision that pre-1.0.6 hosts are out of support",
+      "closed_by": "v1.3.4 (OP#4121): pre-1.0.6 hosts are out of support as an upgrade starting point: no tags exist to derive a file list from. README and CHANGELOG say so."
     },
     {
       "id": "REG-0054",
       "severity": "Low",
-      "status": "open",
+      "status": "accepted",
       "source": "WO-0007 builder (v1.3.1), 2026-10-09",
       "finding": "On a 1.0.x host where a v1.3.0 upgrade already failed and rolled back, v1.3.0's rollback put back the unit, site, snippet and logrotate file from its legacy copies but NOT topic-manager-nginx-test.service or the polkit rule (it kept no copy of either). A v1.3.1 restore point on that host records those two as found (the 1.3.0 bytes) because nothing holds the 1.0.x bytes, so a later rollback puts the 1.3.0 versions back. The rest of the leftovers (socket, apply/audit units, helper tree, log format) are retired. README 'Upgrading from a 1.0.x host' says to revert the snapshot taken before that attempt.",
       "where": "backup_owned_artefacts (derived record: 'as found on this host')",
-      "closes_when": "the 1.0.x bytes of those two files can be reconstructed from the release (e.g. the tag's file, with the installer's edits) and compared, or the throwaway re-test confirms the snapshot-revert guidance is enough and the entry is accepted"
+      "closes_when": "the 1.0.x bytes of those two files can be reconstructed from the release (e.g. the tag's file, with the installer's edits) and compared, or the throwaway re-test confirms the snapshot-revert guidance is enough and the entry is accepted",
+      "closed_by": "v1.3.4 (OP#4121): the snapshot-revert guidance in README stands. It needs a 1.0.x host on which a v1.3.0 upgrade already failed; the known hosts are past 1.3.0."
     },
     {
       "id": "REG-0055",
@@ -627,29 +634,32 @@
     {
       "id": "REG-0061",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "clean-room 1.0.6 -> 1.3.1 offline upgrade on tm-upgtest (PASS, cf62e67), 2026-10-09",
       "finding": "The UPGRADE commands prepare-offline.sh prints omit emptying offline-src (find … -mindepth 1 -delete) and the checksum verification the README requires.",
       "where": "install/prepare-offline.sh (printed UPGRADE block)",
-      "closes_when": "the printed block matches README's offline upgrade steps"
+      "closes_when": "the printed block matches README's offline upgrade steps",
+      "closed_by": "v1.3.4 (OP#4121): prepare-offline.sh prints the checksum steps and the emptying of offline-src."
     },
     {
       "id": "REG-0062",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "clean-room 1.0.6 -> 1.3.1 offline upgrade on tm-upgtest (PASS, cf62e67), 2026-10-09",
       "finding": "README's rule for --audit-only exit 1 ('proceed when each warning is a change this release makes') read literally says stop on a 1.0.6 host: 3 of 12 warnings (rsyslog-openssl absent, consent notice off, group re-check) are pre-existing host conditions, not release changes.",
       "where": "README.md Upgrading / audit-only exit 1",
-      "closes_when": "the rule names which warnings are safe to proceed past, or the audit classifies them"
+      "closes_when": "the rule names which warnings are safe to proceed past, or the audit classifies them",
+      "closed_by": "v1.3.4 (OP#4121): README Step 3 names the warnings that are safe to go past."
     },
     {
       "id": "REG-0063",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "clean-room 1.0.6 -> 1.3.1 offline upgrade on tm-upgtest (PASS, cf62e67), 2026-10-09",
       "finding": "The rollback section does not say that --restore discards audit rows written after the restore point (the two post-upgrade sign-in rows were lost on the test host).",
       "where": "README.md rollback; docs/INSTALL.md §12",
-      "closes_when": "docs state it, or --restore preserves/merges post-restore-point audit rows"
+      "closes_when": "docs state it, or --restore preserves/merges post-restore-point audit rows",
+      "closed_by": "v1.3.4 (OP#4121): README Rolling back and docs/INSTALL.md say the later audit rows are lost and how to keep them."
     },
     {
       "id": "REG-0064",
@@ -757,11 +767,12 @@
     {
       "id": "REG-0074",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "WO-0009 clean-room 1.3.2 -> 1.3.3 (PASS) / builder REG-0069 fix, 2026-10-10",
       "finding": "README's offline upgrade section never mentions a reboot; the upgrade can print REBOOT REQUIRED (pending libc6/kernel from the OS) and only the online section's Step 6 checklist covers it.",
       "where": "README.md offline upgrade",
-      "closes_when": "the offline section points to the post-upgrade checklist (reboot included)"
+      "closes_when": "the offline section points to the post-upgrade checklist (reboot included)",
+      "closed_by": "v1.3.4 (OP#4121): README offline upgrade points to the Step 6 checklist, reboot included."
     },
     {
       "id": "REG-0075",
@@ -869,12 +880,13 @@
     {
       "id": "REG-0085",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "WO-0009 builder round 3, 2026-10-10",
       "finding": "/opt/topic-manager itself stays owned by the service account (0750), so that account (outside the running service, whose unit makes /opt read-only) could rename the now root-owned venv directory away and drop in its own.",
       "where": "install.sh / install/upgrade-full.sh ownership of /opt/topic-manager",
       "closes_when": "/opt/topic-manager is root-owned with only the paths the app must write delegated to the service account, proven by an upgrade + restore",
-      "note": "Gatekeeper round 3: upgrade-full.sh (~3532) also chowns tm/ and wsgi.py recursively to the service account; covered by this entry's close condition."
+      "note": "Gatekeeper round 3: upgrade-full.sh (~3532) also chowns tm/ and wsgi.py recursively to the service account; covered by this entry's close condition.",
+      "closed_by": "v1.3.4 (OP#4121): lock_down_app_home (shared block): directory root:<service group> 0750, tm/ and wsgi.py root:root; both installers ask the kernel afterwards; t55."
     },
     {
       "id": "REG-0086",
@@ -888,20 +900,22 @@
     {
       "id": "REG-0087",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "WO-0009 gatekeeper round 3 @ 14bf695 (stage 0), 2026-10-10",
       "finding": "venv/bin can be replaced by a symlink to an outside, world-writable directory: the lock-down (no symlink following) exits 0 and the drift check passes. Needs root (or the REG-0085 rename).",
       "where": "install.sh / upgrade-full.sh venv lock-down + drift check",
-      "closes_when": "refuse a symlinked bin/ (or any symlinked directory inside the venv other than lib64), with a test"
+      "closes_when": "refuse a symlinked bin/ (or any symlinked directory inside the venv other than lib64), with a test",
+      "closed_by": "v1.3.4 (OP#4121): lock_down_venv refuses a linked directory other than lib64 -> lib; t55."
     },
     {
       "id": "REG-0088",
       "severity": "Low",
-      "status": "open",
+      "status": "closed",
       "source": "WO-0009 gatekeeper round 3 @ 14bf695 (stage 0), 2026-10-10",
       "finding": "The lock-down's closing find check ignores find's exit status (install.sh:558-559; t55 lines ~291/293 likewise): a find error with no output returns 0. Backstop only (M1016 equivalent).",
       "where": "install.sh, upgrade-full.sh, tests/t55",
-      "closes_when": "check find's status and fail closed"
+      "closes_when": "check find's status and fail closed",
+      "closed_by": "v1.3.4 (OP#4121): the closing find fails closed in the shared block and in t55."
     },
     {
       "id": "REG-0089",

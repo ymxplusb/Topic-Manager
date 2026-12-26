@@ -818,8 +818,8 @@ REPLACE|        || true
 DESC|upgrade: pip installs without --require-hashes
 TESTS|t25-requirements-lock.sh
 EQUIV|no
-ANCHOR|PIP_ARGS=(--require-hashes --only-binary :all:)
-REPLACE|PIP_ARGS=(--only-binary :all:)
+ANCHOR|PIP_ARGS=(--require-hashes --only-binary :all: "${PIP_SRC_ARGS[@]}")
+REPLACE|PIP_ARGS=(--only-binary :all: "${PIP_SRC_ARGS[@]}")
 
 --- M107
 DESC|install: the ldaps scheme test is dropped from the installer copy, so ldap:// passes
@@ -5634,7 +5634,8 @@ DESC|v1.3.0 an export is not recorded
 TESTS|t48-audit-v130.sh
 TARGET|py:routes
 EQUIV|no
-ANCHOR|        audit.log_action(cfg, session['user']['username'], 'AUDIT_EXPORT', 'audit_log', detail, '')
+ANCHOR|        audit.log_action(cfg, user, 'AUDIT_EXPORT', 'audit_log',
+ANCHOR|                         'CSV export of %d row(s)' % rows, '')
 REPLACE|        pass
 
 --- M667
@@ -7077,10 +7078,10 @@ TESTS|t48-audit-v130.sh
 TARGET|py:routes
 EQUIV|no
 ANCHOR|    try:
-ANCHOR|        csv_data = audit.export_audit_csv(cfg)
+ANCHOR|        rows = audit.count_rows(cfg)
 REPLACE|    audit.log_action(cfg, session['user']['username'], 'AUDIT_EXPORT', 'audit_log', 'CSV export of %d row(s)' % audit.count_rows(cfg), '')
 REPLACE|    try:
-REPLACE|        csv_data = audit.export_audit_csv(cfg)
+REPLACE|        rows = audit.count_rows(cfg)
 
 --- M839
 DESC|v1.3.0 af2 a failed audit read is not recorded at all (the error propagates)
@@ -8533,5 +8534,118 @@ DESC|REG-0078 upgrade: the venv is chowned -R to the service account again (as v
 TESTS|t55-venv-tooling-v133.sh
 TARGET|upgrade
 EQUIV|yes
-ANCHOR|chown -R "${APP_USER}:${APP_USER}" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py"
-REPLACE|chown -R "${APP_USER}:${APP_USER}" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py" "$VENV"
+ANCHOR|APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || fail "The application code could not be made root-owned: ${APP_LOCK}"
+REPLACE|APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || fail "The application code could not be made root-owned: ${APP_LOCK}"
+REPLACE|chown -R "${APP_USER}:${APP_USER}" "$VENV"
+
+# ─── v1.3.4: the register items (t55, t56) ───────────────────────────────────
+
+--- M1020
+DESC|REG-0023 the store lock is shared, so two workers save over each other
+TESTS|t56-register-v134.sh
+TARGET|py:clusters
+EQUIV|no
+ANCHOR|                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+REPLACE|                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+--- M1021
+DESC|REG-0039 a failed change deletes nothing it wrote
+TESTS|t56-register-v134.sh
+TARGET|py:clusters
+EQUIV|no
+ANCHOR|            if not txn.saved:
+ANCHOR|                _discard_all(txn.created)
+REPLACE|            pass
+
+--- M1022
+DESC|REG-0039 a failed change deletes the new files even after the save
+TESTS|t56-register-v134.sh
+TARGET|py:clusters
+EQUIV|no
+ANCHOR|            if not txn.saved:
+ANCHOR|                _discard_all(txn.created)
+REPLACE|            _discard_all(txn.created)
+
+--- M1023
+DESC|REG-0039 a finished replacement leaves the old files behind
+TESTS|t56-register-v134.sh
+TARGET|py:clusters
+EQUIV|no
+ANCHOR|        _discard_all(txn.replaced if txn.saved else txn.created)
+REPLACE|        pass
+
+--- M1024
+DESC|REG-0024 the export pages hold the whole table
+TESTS|t56-register-v134.sh
+TARGET|py:audit
+EQUIV|no
+ANCHOR|EXPORT_PAGE_ROWS = 1000
+REPLACE|EXPORT_PAGE_ROWS = 10**9
+
+--- M1025
+DESC|REG-0024 an export that breaks part way ends as if complete
+TESTS|t56-register-v134.sh
+TARGET|py:routes
+EQUIV|no
+ANCHOR|                             best_effort=True, outcome='failure')
+ANCHOR|            raise
+REPLACE|                             best_effort=True, outcome='failure')
+
+--- M1026
+DESC|REG-0052 the audit record goes on to the duplicate rule
+TESTS|t56-register-v134.sh
+TARGET|helper
+EQUIV|no
+ANCHOR|            '    stop',
+REPLACE|            '',
+
+--- M1027
+DESC|REG-0052 any other forward counts as the same collector
+TESTS|t56-register-v134.sh
+TARGET|helper
+EQUIV|no
+ANCHOR|            if want in _forward_targets(fh.read()):
+REPLACE|            if _forward_targets(fh.read()):
+
+--- M1028
+DESC|REG-0034 --offline does not check the bundle
+TESTS|t56-register-v134.sh
+TARGET|install
+EQUIV|no
+ANCHOR|    require_offline_bundle
+ANCHOR|# curl first; python3's own TLS stack when a minimal host has no curl yet.
+REPLACE|    :
+REPLACE|# curl first; python3's own TLS stack when a minimal host has no curl yet.
+
+--- M1029
+DESC|REG-0085 install.sh: the application directory stays the service account's
+TESTS|t55-venv-tooling-v133.sh
+TARGET|install
+EQUIV|no
+ANCHOR|APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || die "The application code could not be made root-owned: ${APP_LOCK}"
+REPLACE|APP_LOCK=skipped
+
+--- M1030
+DESC|REG-0085 upgrade: the application directory stays the service account's
+TESTS|t55-venv-tooling-v133.sh
+TARGET|upgrade
+EQUIV|no
+ANCHOR|APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || fail "The application code could not be made root-owned: ${APP_LOCK}"
+REPLACE|APP_LOCK=skipped
+
+--- M1031
+DESC|REG-0087 a linked venv/bin passes the lock-down
+TESTS|t55-venv-tooling-v133.sh
+TARGET|install
+EQUIV|no
+ANCHOR|    [[ -z "$bad" ]] || { echo "${bad} is a link to a directory; the venv must hold its own"; return 1; }
+REPLACE|    :
+
+--- M1032
+DESC|REG-0088 a failed find passes as "nothing found"
+TESTS|t55-venv-tooling-v133.sh
+TARGET|install
+EQUIV|no
+ANCHOR|    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" \
+ANCHOR|        || { echo "find failed on ${v}"; return 1; }
+REPLACE|    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" || true

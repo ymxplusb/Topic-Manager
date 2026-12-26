@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # Jarvis Topic Manager — Prepare Offline Bundle
-# Version: 1.3.3
+# Version: 1.3.4
 # Copyright (c) 2025-2026 James Rodman. All Rights Reserved.
 #
 # Run this on an INTERNET-CONNECTED machine (Linux/Mac/WSL) to download
@@ -367,14 +367,17 @@ echo "    sha256sum -c topic-manager-offline-${VERSION}.tar.gz.sha256"
 echo "    sudo install -d -m 700 -o root -g root /var/lib/topic-manager/install-src"
 echo "    sudo tar xzf topic-manager-offline-${VERSION}.tar.gz \\"
 echo "      -C /var/lib/topic-manager/install-src --strip-components=1"
-echo "    sudo bash /var/lib/topic-manager/install-src/install.sh --ldap-url ldaps://<dc>:636 --ldap-base-dn <base-dn> \\"
+echo "    sudo bash /var/lib/topic-manager/install-src/install.sh --offline --ldap-url ldaps://<dc>:636 --ldap-base-dn <base-dn> \\"
 echo "         --ldap-group <group-dn> [--server-name <fqdn>] [--tls-cert <crt> --tls-key <key>] \\"
 echo "         --syslog-host <collector>    (or --no-remote-syslog: v1.3.0 requires one of the two)"
 echo "    (or run it on a terminal and answer the prompts)"
 echo ""
 echo "  UPGRADE an existing host — NOT install.sh, which rsync --deletes the"
 echo "  deployed tree. The upgrade reads the bundle from one fixed path:"
+echo "    sha256sum -c topic-manager-offline-${VERSION}.tar.gz.sha256"
+echo "    sha256sum topic-manager-offline-${VERSION}.tar.gz      # must equal the value recorded out of band"
 echo "    sudo install -d -m 700 -o root -g root /var/lib/topic-manager/offline-src"
+echo "    sudo find /var/lib/topic-manager/offline-src -mindepth 1 -delete    # a bundle goes into an EMPTY directory"
 echo "    sudo tar xzf topic-manager-offline-${VERSION}.tar.gz \\"
 echo "      -C /var/lib/topic-manager/offline-src --strip-components=1"
 echo "    sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --audit-only --offline --syslog-host <collector>"
