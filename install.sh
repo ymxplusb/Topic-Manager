@@ -1165,7 +1165,7 @@ can_access() { sudo -u "$1" test "$2" "$3" 2>/dev/null; }
 # the same answers). v1.1.0 removed the application's built-in directory
 # defaults, so a config that relied on them would lock every user out.
 ldap_config_missing() {
-    "$1" - "$2" <<'PYKEYS'
+    "$1" -I - "$2" <<'PYKEYS'
 import sys
 from urllib.parse import urlsplit
 try:
@@ -1202,7 +1202,7 @@ PYKEYS
 # carries lockstep siblings too, some of them -dev packages; apt installs only
 # what these need — install/README.md.) polkitd is what lets the Settings
 # restart control act.
-REQUIRED_PKGS=(python3 python3-venv nginx polkitd rsync sudo curl ca-certificates openssl
+REQUIRED_PKGS=(python3 python3-venv python3-yaml python3-ldap3 nginx polkitd rsync sudo curl ca-certificates openssl
                rsyslog rsyslog-openssl)
 # Captured, then tested: `dpkg-query | grep -q` could SIGPIPE dpkg-query under
 # pipefail and read an installed package as missing (REG-0004).

@@ -614,6 +614,10 @@ the mount namespace are. Both are in place, and both are checked by the upgrade.
 
 Upgrades are run by **`install/upgrade-full.sh`**, which is the only supported upgrade path in this repo. It is version-agnostic: it upgrades whatever is installed — including v1.0.0 — to whatever the source tree it fetches declares in `tm/VERSION`. It audits the host first, takes a verified backup before touching anything, and rolls back automatically if a phase fails.
 
+The root preflight uses the OS packages `python3-yaml` for configuration and
+`python3-ldap3` for the service-bind probe. On an older host, install these
+from the OS package source or the offline bundle before running the upgrade.
+
 What it does, in order:
 
 | Phase | |

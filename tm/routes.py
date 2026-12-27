@@ -914,6 +914,10 @@ def cluster_change(f):
         except audit.AuditUnavailable as exc:
             return _audit_failed_after(what, exc)
         log.info('%s id=%s user=%s', row['action'], row['target'], row['user'])
+        if txn.durability_error is not None:
+            log.error('cluster profile saved with a directory sync failure: %s', txn.durability_error)
+            return jsonify({'error': '%s is live, but persistence could not be confirmed.' % what,
+                            'code': 'cluster_store_durability'}), 500
         return response
     return decorated
 
@@ -1355,11 +1359,12 @@ def export_audit():
         audit.log_action(cfg, user, 'AUDIT_EXPORT', 'audit_log',
                          'CSV export of %d row(s)' % rows, '')
     except audit.AuditUnavailable as exc:
+        pages.close()
         return _audit_unavailable(exc)
 
     def body():
-        yield first
         try:
+            yield first
             yield from pages
         except Exception as exc:
             # The 200 is already sent. Raising ends the connection without the
@@ -1370,8 +1375,11 @@ def export_audit():
                              'CSV export stopped part way: %s' % type(exc).__name__, '',
                              best_effort=True, outcome='failure')
             raise
+        finally:
+            pages.close()
 
     resp = current_app.response_class(stream_with_context(body()), mimetype='text/csv')
+    resp.call_on_close(pages.close)
     resp.headers['Content-Type'] = 'text/csv'
     resp.headers['Content-Disposition'] = 'attachment; filename="topic-manager-audit.csv"'
     return resp

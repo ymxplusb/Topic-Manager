@@ -19,14 +19,16 @@ itself fixes: `application folder owner`, and `venv` for pyasn1.
   request is refused with 503 `cluster_store_busy` and nothing is changed.
 - **Replacing a cluster certificate completes or changes nothing (REG-0039).** The old file was
   deleted before the profile was saved, so a failed save left a profile naming a missing file.
-- **Audit records reach the collector once (REG-0052).** Where another rsyslog rule on the host
-  forwards to the same address and port, an audit record now ends at Topic Manager's own rule. On
-  such a host it is no longer also written to `/var/log/syslog` or sent on to that rule's other
-  collectors; the journal and the audit database keep the local copies. A rule that rsyslog reads
-  before ours cannot be stopped from here, and the apply result says so.
+- **Local logging and other collectors keep Topic Manager audit records.** Apply identifies overlapping host forwards and gives the operator a filter for the matching action.
 - **The audit CSV export is sent in pages (REG-0024)** of 1,000 rows instead of being built in
   memory, up to 5,000,000 rows. If the database fails part way the download breaks off and is
   recorded as a failure, so a short file cannot pass for a whole one.
+- **Root upgrade preflight and backup use isolated system Python.** The backup archives the old venv as data.
+- **Full upgrades verify that the socket and audit writers have stopped before the final backup.** Successful upgrades retain the live database and cluster store.
+- **Audit CSV pages come from one SQLite snapshot.** Retention can run during the download without removing rows from it.
+- **Applied cluster changes are audited even if syncing the profile directory fails.**
+- **Certificate directory entries are synced before the cluster profile can reference them.**
+- **Certificate cleanup preserves files still referenced by saved cluster profiles.**
 
 ### Added
 

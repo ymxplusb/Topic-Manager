@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 from datetime import datetime, timezone
 from .models import get_db
 
@@ -474,30 +475,33 @@ def _csv_text(rows):
     return buf.getvalue()
 
 
-def _export_page(cfg, below):
-    """Up to EXPORT_PAGE_ROWS rows, newest first, with an id under `below`
-    (None: from the newest). Its own short connection: one read held open for
-    a whole download would block every audit write behind it."""
+def _export_page(db, below):
+    """Up to EXPORT_PAGE_ROWS rows in descending id order."""
     where, args = ('', ()) if below is None else ('WHERE id < ? ', (below,))
-    db = get_db(cfg)
-    try:
-        return db.execute(
-            'SELECT id, ts, user, action, target, detail, cluster_id, source, outcome '
-            'FROM audit_log ' + where + 'ORDER BY id DESC LIMIT ?',
-            args + (EXPORT_PAGE_ROWS,)).fetchall()
-    finally:
-        db.close()
+    return db.execute(
+        'SELECT id, ts, user, action, target, detail, cluster_id, source, outcome '
+        'FROM audit_log ' + where + 'ORDER BY id DESC LIMIT ?',
+        args + (EXPORT_PAGE_ROWS,)).fetchall()
 
 
 def iter_audit_csv(cfg):
-    """The audit trail as CSV text, newest row first, a page at a time. Rows
-    written after the first page was read are not in it: paging goes down by id."""
-    rows = _export_page(cfg, None)
-    yield _csv_text([CSV_HEADER] + [[_csv_safe(c) for c in r[1:]] for r in rows])
-    while len(rows) == EXPORT_PAGE_ROWS:
-        rows = _export_page(cfg, rows[-1][0])
-        if rows:
-            yield _csv_text([_csv_safe(c) for c in r[1:]] for r in rows)
+    """Page through a private temporary SQLite snapshot. Release the source
+    before yielding so retention and audit writes can run during the download."""
+    snapshot = sqlite3.connect('')
+    try:
+        source = get_db(cfg)
+        try:
+            source.backup(snapshot, pages=256)
+        finally:
+            source.close()
+        rows = _export_page(snapshot, None)
+        yield _csv_text([CSV_HEADER] + [[_csv_safe(c) for c in r[1:]] for r in rows])
+        while len(rows) == EXPORT_PAGE_ROWS:
+            rows = _export_page(snapshot, rows[-1][0])
+            if rows:
+                yield _csv_text([_csv_safe(c) for c in r[1:]] for r in rows)
+    finally:
+        snapshot.close()
 
 
 # ── v1.3.0 schema migration (DQ6, James 2026-10-02) ──────────────────────────

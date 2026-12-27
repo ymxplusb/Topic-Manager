@@ -146,7 +146,7 @@ tm_case "upgrade-phase10-re-owns-after-the-baseline-replay" none f_upgrade_calls
 # ─── snapshot and Vue fallback ───────────────────────────────────────────────
 s_snapshot_blocks() {
     local blk
-    blk="$(awk '/^    if python3 - "\$APP_HOME" "\$BACKUP_DIR" <<.PYBACKUP./{on=1} on{print} on && /^    fi$/{exit}' "$UP" | sed -n '/^PYBACKUP$/,$p')"
+    blk="$(awk '/^    if \/usr\/bin\/python3 -I - "\$APP_HOME" "\$BACKUP_DIR" <<.PYBACKUP./{on=1} on{print} on && /^    fi$/{exit}' "$UP" | sed -n '/^PYBACKUP$/,$p')"
     case "$blk" in
         *"else"*"fail \"SQLite consistent snapshot failed"*) ;;
         *) _tm_afail "a failed SQLite snapshot no longer blocks the upgrade: ${blk}" ;;

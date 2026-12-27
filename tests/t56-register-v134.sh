@@ -153,6 +153,16 @@ if hasattr(os, 'O_DIRECTORY'):
     r = c.put('/api/clusters/a', data=new, headers=H); os.fsync = rf
     clusters.invalidate_cache(); p = clusters.load_clusters()[0]
     print('late=%d %s %s' % (r.status_code, 'ssl_certfile' in p, all(os.path.isfile(p[f]) for f in ('ssl_cafile', 'ssl_certfile') if f in p)))
+    d = models.get_db(cfg)
+    print('late_audit=%s' % (d.execute('SELECT action FROM audit_log ORDER BY id DESC LIMIT 1').fetchone()[0],))
+    d.close()
+    def cert_fsync(fd):
+        if os.fstat(fd).st_ino == os.stat(clusters.cert_dir()).st_ino: raise OSError(5, 'I/O error')
+        return rf(fd)
+    before = store()
+    os.fsync = cert_fsync
+    r = c.put('/api/clusters/a', data=new, headers=H); os.fsync = rf
+    print('certsync=%d %s' % (r.status_code, store() == before))
 r = c.put('/api/clusters/a', data=new, headers=H)
 clusters.invalidate_cache(); p = clusters.load_clusters()[0]
 print('ok=%d %s' % (r.status_code, all(os.path.isfile(p[f]) for f in ('ssl_cafile', 'ssl_certfile'))))
@@ -161,15 +171,27 @@ bfile = clusters.load_clusters()[1]['ssl_cafile']
 # To PLAINTEXT: its material goes, an upload sent along with it included.
 r = c.put('/api/clusters/b', data=prof('b', ssl_cafile_pem=pem('five')), headers=H)
 print('plain=%d %s %d' % (r.status_code, os.path.exists(bfile), sum(f.startswith('b-') for f in store())))
+profiles = clusters.load_clusters()
+shared = profiles[0]['ssl_cafile']
+profiles[1].update(security_protocol='SSL', ssl_cafile=os.path.dirname(shared) + '/./' + os.path.basename(shared))
+clusters.save_clusters(profiles)
+r = c.put('/api/clusters/a', data=new, headers=H)
+print('shared=%d %s' % (r.status_code, os.path.isfile(shared)))
+r = c.delete('/api/clusters/b', headers=H)
+print('unshared=%d %s' % (r.status_code, os.path.isfile(shared)))
 ")" || _tm_afail "the probe failed"
     tm_assert_eq "create=201 2" "$(_line create "$out")" "$out"
     tm_assert_eq "nospace=500 True" "$(_line nospace "$out")" "a save that failed did not leave the previous files and profile byte-identical"
     tm_assert_eq "junk=400 True" "$(_line junk "$out")" "a refused second certificate left the first one behind"
     tm_assert_eq "late=500 True True" "$(_line late "$out")" "a failure after the rename left the live profile naming missing files"
+    tm_assert_eq "late_audit=CLUSTER_UPDATE" "$(_line late_audit "$out")" "$out"
+    tm_assert_eq "certsync=500 True" "$(_line certsync "$out")" "$out"
+    tm_assert_eq "shared=200 True" "$(_line shared "$out")" "$out"
+    tm_assert_eq "unshared=200 False" "$(_line unshared "$out")" "$out"
     tm_assert_eq "ok=200 True" "$(_line ok "$out")" "$out"
     tm_assert_eq "plain=200 False 0" "$(_line plain "$out")" "TLS material outlived the switch to PLAINTEXT"
 }
-tm_case "a-certificate-replacement-completes-or-changes-nothing" linux,tmapp c_certificate_replacement
+tm_case "a-certificate-replacement-completes-or-changes-nothing" posix,tmapp c_certificate_replacement
 
 c_export_pages() {
     local out
@@ -186,16 +208,20 @@ sizes = []; real = audit._csv_text
 def seen(rows):
     rows = list(rows); sizes.append(len(rows)); return real(rows)
 audit._csv_text = seen
-r = c.get('/api/audit/export')
+r = c.get('/api/audit/export', buffered=False)
+# First page is already read. Retention removes rows from the remaining pages.
+d = models.get_db(cfg)
+d.execute('DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log ORDER BY id LIMIT 20)')
+d.commit(); d.close()
 got = [l.split(',')[3].strip('\"') for l in r.get_data(as_text=True).splitlines()[1:]]
 print('all=%d %s' % (r.status_code, got == ['t%d' % i for i in reversed(range(30))]))
 print('pages=%s' % sizes)
 # The database fails part way: the download must BREAK, not end early.
 n = {'n': 0}; page = audit._export_page
-def flaky(cfg, below):
+def flaky(db, below):
     n['n'] += 1
     if n['n'] == 2: raise sqlite3.OperationalError('disk I/O error')
-    return page(cfg, below)
+    return page(db, below)
 audit._export_page = flaky
 try:
     c.get('/api/audit/export').get_data(); print('partial=ended cleanly')
@@ -225,23 +251,21 @@ s_single_delivery() {
     _apply
     grep -q 'call tm_forward' <<<"$(_audit_rule)" || _tm_afail "the audit trail is not forwarded"
     grep -qw stop <<<"$(_audit_rule)" && _tm_afail "audit records end here although nothing else forwards them there"
-    # The production shape: a multi-line omfwd action to the same collector.
-    printf 'action(type="omfwd" target="192.0.2.12" port="5555" protocol="udp"\n       template="RSYSLOG_SyslogProtocol23Format"\n       queue.type="LinkedList")\n' \
-        > "$FX/etc/rsyslog.d/61-multi.conf"
+    # A later file sends to two collectors and a local file.
+    cat > "$FX/etc/rsyslog.d/61-multi.conf" <<'RSYSLOG'
+action(type="omfwd" target="192.0.2.12" port="5555" protocol="udp"
+       template="RSYSLOG_SyslogProtocol23Format" queue.type="LinkedList")
+*.* @@192.0.2.13:5555
+*.* /var/log/local-audit.log
+RSYSLOG
     _apply
     grep -q 'call tm_forward' <<<"$(_audit_rule)" || _tm_afail "the product stopped forwarding"
-    grep -qx '    stop' <<<"$(_audit_rule)" || _tm_afail "61-multi.conf still delivers every audit record a second time"
-    grep -q '61-multi.conf forwards to the same collector' "$FX_RES" || _tm_afail "the result does not say so: $(cat "$FX_RES")"
-    # The older syntax counts too.
-    printf '*.* @192.0.2.12:5555\n' > "$FX/etc/rsyslog.d/61-multi.conf"; _apply
-    grep -qx '    stop' <<<"$(_audit_rule)" || _tm_afail "the @host:port form was not seen"
-    # A rule read BEFORE ours cannot be stopped from here: said, not claimed.
-    mv "$FX/etc/rsyslog.d/61-multi.conf" "$FX/etc/rsyslog.d/10-early.conf"; _apply
-    grep -qw stop <<<"$(_audit_rule)" && _tm_afail "stop does nothing for a rule that has already run"
-    grep -q '10-early.conf forwards to the same collector and is read first' "$FX_RES" || _tm_afail "the duplicate was not reported"
+    grep -qw stop <<<"$(_audit_rule)" && _tm_afail "the audit rule suppresses other receivers"
+    grep -q 'only the matching host forwarding action' "$FX_RES" || _tm_afail "missing action-specific guidance"
+    grep -q '61-multi.conf also forwards to the same collector' "$FX_RES" || _tm_afail "the overlapping forward was missed"
     return 0
 }
-tm_case "audit-records-are-delivered-once" linux,chown s_single_delivery
+tm_case "overlapping-host-forwards-preserve-other-receivers" linux,chown s_single_delivery
 
 # The option parser up to the package step, run from a stand-in tree.
 _offline() {   # _offline <args...>

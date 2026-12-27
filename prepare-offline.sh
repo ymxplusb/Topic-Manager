@@ -304,7 +304,7 @@ info "Downloading apt packages and their dependencies (requires an Ubuntu 24.04 
 # time daemon runs or --install-chrony is given, and then allows exactly one
 # removal, systemd-timesyncd. It is bundled so an air-gapped STIG host (which
 # requires chrony) can have it.
-PKGS="python3 python3-venv nginx polkitd rsync sudo curl ca-certificates openssl rsyslog rsyslog-openssl chrony"
+PKGS="python3 python3-venv python3-yaml python3-ldap3 nginx polkitd rsync sudo curl ca-certificates openssl rsyslog rsyslog-openssl chrony"
 if command -v apt-get &>/dev/null && command -v apt-cache &>/dev/null; then
     # shellcheck disable=SC2086  # PKGS is a word list by design
     bundle_apt_packages "$APT_PKG_DIR" $PKGS

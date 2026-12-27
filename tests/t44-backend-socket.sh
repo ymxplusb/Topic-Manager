@@ -62,10 +62,11 @@ a_installers_carry_the_socket() {
     grep -q 'systemctl enable "${SERVICE}.socket" "$SERVICE"' "$UP" || _tm_afail "the upgrade does not enable the socket"
     grep -q 'cp -a /etc/systemd/system/topic-manager.socket "${BACKUP_DIR}/system/"' "$UP" \
         || _tm_afail "the restore point does not keep the socket unit"
-    # Phase 7 stops the socket right after the service, or a request would
-    # start the half-replaced service again.
+    # The socket is stopped before the backup and verified again before replacement.
     local p7; p7="$(tm_extract_between "$UP" '^phase "Phase 7 — Stop service and replace application"$' '^success "Previous application removed"$')"
-    grep -q 'systemctl stop "${SERVICE}.socket"' <<<"$p7" || _tm_afail "Phase 7 leaves the socket listening"
+    grep -Fq 'BACKUP_WRITER_UNITS=("${SERVICE}.socket"' "$UP" || _tm_afail "the backup leaves the socket listening"
+    grep -Fq 'verify_backup_writers_stopped "${BACKUP_WRITER_UNITS[@]}"' <<<"$p7" \
+        || _tm_afail "Phase 7 does not verify the socket is stopped"
     local p12; p12="$(tm_extract_between "$UP" '^phase "Phase 12 — Start and verify"$' '^success "Service active"$')"
     grep -q 'systemctl start "${SERVICE}.socket"' <<<"$p12" || _tm_afail "Phase 12 does not start the socket"
     grep -q '^    restore_socket_unit "\$BD"$' <<<"$(tm_extract_func "$UP" restore_from_backup)" \

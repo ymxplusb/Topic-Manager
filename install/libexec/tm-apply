@@ -837,7 +837,7 @@ def host_forwards_to(ctx, v):
     return before, after
 
 
-def render_rsyslog(v, ca_path, also_forwarded=()):
+def render_rsyslog(v, ca_path):
     head = HEADER % 'syslog'
     if v['syslog_enabled'] != 'true':
         return (head + '# Remote syslog forwarding is OFF (Settings > Logging > Remote syslog).\n'
@@ -880,15 +880,6 @@ def render_rsyslog(v, ca_path, also_forwarded=()):
         '}',
         'if ($programname == "topic-manager-audit" or $programname == "topic-manager-apply") then {',
         '    call tm_forward',
-    ]
-    if also_forwarded:
-        lines += [
-            '    # This host also forwards to the same collector (%s), so the record' % ', '.join(also_forwarded),
-            '    # ends here: each one arrives once. Its local copies are the audit',
-            '    # database and the journal (journalctl -t topic-manager-audit).',
-            '    stop',
-        ]
-    lines += [
         '}',
         '# nginx lines are forwarded only; the access and error log files are the',
         '# local copy, so they are not written to /var/log/syslog a second time.',
@@ -956,14 +947,12 @@ def plan_syslog(ctx, v):
                                  'not verify the collector' % ca)
         plan.verifies.append(ca_readable)
     before, after = host_forwards_to(ctx, v) if enabled else ([], [])
-    conf = render_rsyslog(v, ca, after)
-    if after:
-        plan.details.append('%s forwards to the same collector: audit records end at the Topic '
-                            'Manager rule, so each is delivered once' % ', '.join(after))
-    if before:
-        plan.details.append('%s forwards to the same collector and is read first, so audit records '
-                            'arrive twice: remove that rule or rename the file to sort after %s'
-                            % (', '.join(before), os.path.basename(RSYSLOG_CONF)))
+    conf = render_rsyslog(v, ca)
+    if before or after:
+        plan.details.append(
+            '%s also forwards to the same collector. To prevent duplicate audit records, '
+            'apply `$programname != "topic-manager-audit" and $programname != "topic-manager-apply"` '
+            'to only the matching host forwarding action.' % ', '.join(dict.fromkeys(before + after)))
     plan.files += [(ctx.p(RSYSLOG_CONF), conf, 0o644),
                    (ctx.p(NGINX_SYSLOG_SNIPPET), render_nginx_syslog(v), 0o644)]
     plan.dirs.append(sdir)

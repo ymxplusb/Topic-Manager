@@ -324,6 +324,10 @@ tm_unmet() {
             # service runs under is present. A case that needs it must SKIP
             # loudly here, never pass vacuously.
             tmapp) tm_probe_tmapp || out="${out}${out:+, }an environment where tm.app imports (ldap3, confluent-kafka)" ;;
+            # The portable syslog renderer and directory sync probes need
+            # Unix Python APIs but do not need Linux's memfd_create.
+            posix) "$(tm_python)" -c 'import fcntl, os, pwd; os.O_DIRECTORY' >/dev/null 2>&1 \
+                       || out="${out}${out:+, }Unix Python APIs (fcntl, pwd, O_DIRECTORY)" ;;
             # The root helper, memfd and AF_UNIX syslog datagrams (v1.2.0).
             linux) tm_probe_linux || out="${out}${out:+, }Linux (fcntl, pwd, memfd_create, AF_UNIX)" ;;
             # The released tags a case takes its reference data from (t45

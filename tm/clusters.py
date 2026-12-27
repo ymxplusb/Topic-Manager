@@ -254,15 +254,18 @@ def save_clusters(clusters, on_replaced=None):
             os.unlink(tmp)
         raise
 
-    # Make the rename itself durable. O_DIRECTORY is a POSIX capability, not an
-    # error to swallow: Windows has no such open, and the tests run on both.
+    invalidate_cache()
+    _fsync_directory(directory)
+
+
+def _fsync_directory(directory):
+    # O_DIRECTORY is a POSIX capability. Windows has no such open.
     if hasattr(os, 'O_DIRECTORY'):
         dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(dfd)
         finally:
             os.close(dfd)
-    invalidate_cache()
 
 
 # ── one change at a time (REG-0023, REG-0039) ─────────────────────
@@ -280,12 +283,20 @@ class _Change:
         self.created = []
         self.replaced = []
         self.saved = False
+        self.durability_error = None
+        self.profiles = []
 
     def _mark_saved(self):
         self.saved = True
 
     def save(self, clusters):
-        save_clusters(clusters, on_replaced=self._mark_saved)
+        self.profiles = clusters
+        try:
+            save_clusters(clusters, on_replaced=self._mark_saved)
+        except OSError as exc:
+            if not self.saved:
+                raise
+            self.durability_error = exc
 
 
 @contextlib.contextmanager
@@ -336,15 +347,24 @@ def change():
             if not txn.saved:
                 _discard_all(txn.created)
             raise
-        _discard_all(txn.replaced if txn.saved else txn.created)
+        if txn.durability_error is None:
+            if txn.saved:
+                _discard_all(txn.replaced, txn.profiles)
+            else:
+                _discard_all(txn.created)
 
 
-def _discard_all(paths):
+def _discard_all(paths, profiles=()):
     """Clean-up after the outcome is settled: a file that cannot be removed is
     logged and left, it does not turn a finished change into a failed one."""
+    if not paths:
+        return
+    referenced = {os.path.realpath(c[field]) for c in profiles for field in CERT_FIELDS
+                  if c.get(field)}
     for path in paths:
         try:
-            discard_cert(path)
+            if os.path.realpath(path) not in referenced:
+                discard_cert(path)
         except OSError:
             log.exception('could not remove the unused certificate file %s', path)
 
@@ -469,6 +489,8 @@ def store_cert(cluster_id, field, pem_text):
             fh.write(blob)
             fh.flush()
             os.fsync(fh.fileno())
+        _fsync_directory(directory)
+        _fsync_directory(os.path.dirname(os.path.abspath(directory)))
     except BaseException:
         os.unlink(path)
         raise
