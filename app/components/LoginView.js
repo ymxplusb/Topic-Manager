@@ -39,7 +39,7 @@ const LoginView = {
             if (!this.username || !this.password) { this.error = 'Username and password are required.'; return; }
             this.error = '';
             if (this.consentRequired && !this.consentAccepted) { this.showConsent = true; return; }
-            this.doLogin();
+            await this.doLogin();
         },
         cancelConsent() {
             this.showConsent = false;

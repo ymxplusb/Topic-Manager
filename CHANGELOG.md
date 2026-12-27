@@ -27,6 +27,7 @@ itself fixes: `application folder owner`, and `venv` for pyasn1.
 - **Full upgrades verify that the socket and audit writers have stopped before the final backup.** Successful upgrades retain the live database and cluster store.
 - **Audit CSV pages come from one SQLite snapshot.** Retention can run during the download without removing rows from it.
 - **Applied cluster changes are audited even if syncing the profile directory fails.**
+- **A background request that fails in the browser is logged** instead of ending as an unhandled error (SonarQube S9383).
 - **Certificate directory entries are synced before the cluster profile can reference them.**
 - **Certificate cleanup preserves files still referenced by saved cluster profiles.**
 

@@ -77,6 +77,8 @@ const App = {
     // that renders it. Naming it here too would add a second definition-time
     // reference to the same global for no benefit.
     setup() {
+        // A background request that fails is logged; the page keeps its state.
+        const report      = e => console.error('Topic Manager:', e);
         const user        = ref(null);
         const currentTab  = ref('topics');
         const clusters    = ref([]);
@@ -179,7 +181,7 @@ const App = {
             if (!user.value || !Number.isFinite(end)) return;
             const wait = end - Date.now() - LOGOUT_LEAD_MS;
             if (wait > 2147483647) return;
-            absoluteTimer = setTimeout(() => logout('absolute'), Math.max(0, wait));
+            absoluteTimer = setTimeout(() => logout('absolute').catch(report), Math.max(0, wait));
         }
 
         function armIdleTimer() {
@@ -191,7 +193,7 @@ const App = {
                 idleWarning.value = IDLE_WARN_SECONDS;
                 warnTimer = setInterval(() => {
                     idleWarning.value -= 1;
-                    if (idleWarning.value <= 0) logout('idle');
+                    if (idleWarning.value <= 0) logout('idle').catch(report);
                 }, 1000);
             }, warnAt);
         }
@@ -246,8 +248,8 @@ const App = {
             loginNotice.value = '';
             armIdleTimer();
             armAbsoluteTimer();
-            fetchClusters();
-            fetchVersion();
+            fetchClusters().catch(report);
+            fetchVersion().catch(report);
         }
 
         function onClusterChanged(id) {
@@ -256,7 +258,7 @@ const App = {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ cluster_id: id }),
-            });
+            }).catch(report);
         }
 
         // Classification banner colours. EXEMPT from the theme on purpose:
@@ -297,8 +299,8 @@ const App = {
             } catch { /* network unavailable — UI stays in previous state */ }
 
             checkSession().then(() => {
-                if (user.value) { fetchClusters(); fetchVersion(); }
-            });
+                if (user.value) { fetchClusters().catch(report); fetchVersion().catch(report); }
+            }).catch(report);
             ACTIVITY.forEach(e => document.addEventListener(e, onActivity,
                                                            { passive: true }));
         });
