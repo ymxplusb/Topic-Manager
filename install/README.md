@@ -48,7 +48,7 @@ file on the target — and `prepare-offline.sh` reads them from there.
 
 **Fresh install** on an air-gapped host: check the `.sha256`, extract the tarball, and run
 `install.sh` from it with the directory flags (`--ldap-url`, `--ldap-base-dn`, `--ldap-group`;
-see `docs/INSTALL.md` section 5). It detects offline mode and installs from
+see `docs/INSTALL.md` section 5) and `--offline`, which installs only from
 `install/packages/` and the bundled, hash-verified `lib/vue.global.prod.js`.
 
 **Upgrading an existing host**: do **not** run `install.sh` — it uses `rsync -a --delete`.
@@ -76,7 +76,7 @@ and run `--audit-only --offline --syslog-host <collector>` (or `--no-remote-sysl
 `--backup-only --offline` first — README.md → *Offline
 (air-gapped) upgrade* has the full sequence. A runtime package the release added and the host
 lacks (v1.2.0: `rsyslog-openssl`) is installed from the bundle with
-`sudo bash /var/lib/topic-manager/offline-src/install.sh --packages-only`, which changes nothing
+`sudo bash /var/lib/topic-manager/offline-src/install.sh --packages-only --offline`, which changes nothing
 else; the upgrade itself patches no OS package offline.
 
 `/var/lib/topic-manager/offline-src` is not configurable, and it is deliberately NOT under `/tmp`.

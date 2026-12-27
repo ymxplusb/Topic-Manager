@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # Jarvis Topic Manager — Install Script
-# Version: 1.3.3
+# Version: 1.3.4
 # Copyright (c) 2025-2026 James Rodman. All Rights Reserved.
 #
 # FRESH INSTALL on a clean Ubuntu 24.04 host (including a STIG'd one with FIPS
@@ -54,12 +54,17 @@
 #                           else — for an existing deployment, e.g. to add
 #                           rsyslog-openssl on an air-gapped upgraded host
 #
+#   v1.3.4:
+#   --offline               install from this bundle only, even where the
+#                           internet is reachable; refused before anything is
+#                           changed when a part of the bundle is missing
+#
 # There are NO environment defaults for the directory. On a fresh host the
 # LDAP values come from the flags above or from prompts; an existing
 # config.yaml is kept, and refused if it lacks auth.ldap_server,
 # auth.ldap_base_dn or auth.ldap_domain.
 #
-# Online vs offline is detected (pypi.org reachable or not).
+# Online vs offline is detected (pypi.org reachable or not) unless --offline.
 #   Online:  apt, PyPI and the Vue CDN (hash-verified).
 #   Offline: the bundle built by prepare-offline.sh — install/packages/apt,
 #            install/packages/python and lib/vue.global.prod.js.
@@ -551,12 +556,49 @@ PYVENV
 lock_down_venv() {   # lock_down_venv <venv>
     local v="$1" bad
     [[ -d "$v" && ! -L "$v" ]] || { echo "${v} is not a directory"; return 1; }
+    # REG-0087 (v1.3.4): the walk below never follows a link, so a directory
+    # that IS a link (bin -> somewhere writable) would be left as it was found
+    # and pass. python3 -m venv makes exactly one, lib64 -> lib.
+    bad="$(find "$v" -type l \( -xtype d -o -path "${v}/bin" -o -path "${v}/lib" \) ! -path "${v}/lib64" -print -quit)" \
+        || { echo "find failed on ${v}"; return 1; }
+    [[ -z "$bad" ]] || { echo "${bad} is a link to a directory; the venv must hold its own"; return 1; }
+    if [[ -L "${v}/lib64" && "$(readlink -- "${v}/lib64")" != lib ]]; then
+        echo "${v}/lib64 is a link to something other than lib"; return 1
+    fi
+    root_owned_tree "$v"
+}
+
+# root_owned_tree <path> — a directory tree or one file: owner root:root,
+# directories 0755, files 0755 if any execute bit is set else 0644, links
+# themselves and never their targets. 1 + the reason on stdout.
+root_owned_tree() {   # root_owned_tree <path>
+    local v="$1" bad
+    [[ -e "$v" && ! -L "$v" ]] || { echo "${v} is missing or a link"; return 1; }
     chown -R -h root:root -- "$v" || { echo "chown -R root:root failed on ${v}"; return 1; }
     find "$v" -type d -exec chmod 0755 {} + || { echo "chmod failed on the directories of ${v}"; return 1; }
     find "$v" -type f -perm /111 -exec chmod 0755 {} + || { echo "chmod failed on the executables of ${v}"; return 1; }
     find "$v" -type f ! -perm /111 -exec chmod 0644 {} + || { echo "chmod failed on the files of ${v}"; return 1; }
-    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)"
+    # REG-0088 (v1.3.4): a find that FAILED found nothing either.
+    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" \
+        || { echo "find failed on ${v}"; return 1; }
     [[ -z "$bad" ]] || { echo "${bad} is not root:root and closed to group/other writes"; return 1; }
+}
+
+# lock_down_app_home <app-home> <app-user> — REG-0085 (v1.3.4): the directory
+# and the code in it are ROOT's. Until v1.3.3 the service account owned
+# /opt/topic-manager itself, and whoever owns a directory can rename what is in
+# it, so the root-owned venv could be moved away and replaced. The account
+# keeps data/ and logs/, the two places the unit lets the service write; it
+# reads the rest through its group. 1 + the reason on stdout.
+lock_down_app_home() {   # lock_down_app_home <app-home> <app-user>
+    local h="$1" u="$2" p why
+    [[ -d "$h" && ! -L "$h" ]] || { echo "${h} is not a directory"; return 1; }
+    # The directory first: from here on nobody but root can swap an entry.
+    chown -h "root:${u}" -- "$h" || { echo "chown failed on ${h}"; return 1; }
+    chmod 0750 -- "$h" || { echo "chmod failed on ${h}"; return 1; }
+    for p in "${h}/tm" "${h}/wsgi.py"; do
+        why="$(root_owned_tree "$p")" || { echo "$why"; return 1; }
+    done
 }
 # <<< v1.3.3 venv tooling and drift
 
@@ -583,7 +625,7 @@ safe_install_dir() {   # safe_install_dir <mode> <owner> <group> <path>
     # THROUGH FILE DESCRIPTORS (round 4, sec-review TM-SEC-002, CWE-367). The
     # old guard checked [[ -L ]] and then ran install -d, which resolves the
     # path AGAIN and chmods/chowns whatever is there by then: a window in
-    # which the service account (it owns ${APP_HOME}) could swap the
+    # which the service account (it owned ${APP_HOME} until v1.3.3) could swap the
     # directory, or any directory ABOVE it, for a symlink. Here every
     # component from / is opened relative to its parent's descriptor with
     # O_NOFOLLOW, and fchown/fchmod act on the descriptor that was opened, so
@@ -1123,7 +1165,7 @@ can_access() { sudo -u "$1" test "$2" "$3" 2>/dev/null; }
 # the same answers). v1.1.0 removed the application's built-in directory
 # defaults, so a config that relied on them would lock every user out.
 ldap_config_missing() {
-    "$1" - "$2" <<'PYKEYS'
+    "$1" -I - "$2" <<'PYKEYS'
 import sys
 from urllib.parse import urlsplit
 try:
@@ -1160,7 +1202,7 @@ PYKEYS
 # carries lockstep siblings too, some of them -dev packages; apt installs only
 # what these need — install/README.md.) polkitd is what lets the Settings
 # restart control act.
-REQUIRED_PKGS=(python3 python3-venv nginx polkitd rsync sudo curl ca-certificates openssl
+REQUIRED_PKGS=(python3 python3-venv python3-yaml python3-ldap3 nginx polkitd rsync sudo curl ca-certificates openssl
                rsyslog rsyslog-openssl)
 # Captured, then tested: `dpkg-query | grep -q` could SIGPIPE dpkg-query under
 # pipefail and read an installed package as missing (REG-0004).
@@ -1187,13 +1229,30 @@ install_required_packages() {
     success "System dependencies ready"
 }
 
+# require_offline_bundle — --offline: every part this run needs is in the
+# tree install.sh runs from, or nothing is changed. Presence only: each wheel,
+# .deb and Vue is still verified by hash or by apt where it is used.
+require_offline_bundle() {
+    local miss=() f
+    f="$(find "${SCRIPT_DIR}/install/packages/apt" -maxdepth 1 -name '*.deb' -print -quit 2>/dev/null)" || f=""
+    [[ -n "$f" ]] || miss+=("install/packages/apt/*.deb")
+    if [[ $PACKAGES_ONLY != true ]]; then
+        f="$(find "${SCRIPT_DIR}/install/packages/python" -maxdepth 1 -name '*.whl' -print -quit 2>/dev/null)" || f=""
+        [[ -n "$f" ]] || miss+=("install/packages/python/*.whl")
+        [[ -f "${SCRIPT_DIR}/lib/vue.global.prod.js" ]] || miss+=("lib/vue.global.prod.js")
+    fi
+    [[ ${#miss[@]} -eq 0 ]] || die "--offline: ${SCRIPT_DIR} is not a complete offline bundle; missing: ${miss[*]}.
+     Build one with prepare-offline.sh --bundle on a networked machine, or run
+     without --offline. Nothing has been changed."
+}
+
 # ─── options ─────────────────────────────────────────────────────────────────
 OPT_TLS_CERT=""; OPT_TLS_KEY=""; OPT_SERVER_NAME=""
 OPT_LDAP_URL=""; OPT_LDAP_BASE_DN=""; OPT_LDAP_DOMAIN=""; OPT_LDAP_GROUP=""
 OPT_LDAP_BIND_DN=""; OPT_LDAP_CA_CERT=""; NON_INTERACTIVE=false
 OPT_SYSLOG_HOST=""; OPT_SYSLOG_PORT=""; OPT_SYSLOG_PROTOCOL=""; OPT_SYSLOG_APP_ID=""
 OPT_SYSLOG_CA=""; OPT_NTP_SERVERS=""; OPT_INSTALL_CHRONY=false; OPT_HTTP_REDIRECT=""
-PACKAGES_ONLY=false
+PACKAGES_ONLY=false; FORCE_OFFLINE=false
 OPT_NO_REMOTE_SYSLOG=false; OPT_CONSENT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1218,7 +1277,8 @@ while [[ $# -gt 0 ]]; do
         --no-remote-syslog) OPT_NO_REMOTE_SYSLOG=true ;;
         --no-consent-banner) OPT_CONSENT=false ;;
         --packages-only)   PACKAGES_ONLY=true ;;
-        -h|--help)         sed -n '2,66p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --offline)         FORCE_OFFLINE=true ;;
+        -h|--help)         sed -n '2,71p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *)                 die "Unknown option: $1 (try --help)" ;;
     esac
     shift
@@ -1281,13 +1341,18 @@ fi
 
 # ─── online detection ────────────────────────────────────────────────────────
 ONLINE=false
+# --offline (REG-0034, v1.3.4): the bundle and nothing else, asked for. Without
+# it a host that CAN reach pypi.org installs from the internet and ignores the
+# bundle it was run from. The bundle is checked here, before anything changes.
+if [[ $FORCE_OFFLINE == true ]]; then
+    require_offline_bundle
 # curl first; python3's own TLS stack when a minimal host has no curl yet.
-if curl -s --max-time 4 https://pypi.org > /dev/null 2>&1; then
+elif curl -s --max-time 4 https://pypi.org > /dev/null 2>&1; then
     ONLINE=true
 elif python3 -c "import urllib.request; urllib.request.urlopen('https://pypi.org', timeout=4)" >/dev/null 2>&1; then
     ONLINE=true
 fi
-info "Install mode: $( [[ $ONLINE == true ]] && echo 'ONLINE' || echo 'OFFLINE' )"
+info "Install mode: $( [[ $ONLINE == true ]] && echo 'ONLINE' || echo 'OFFLINE' )$( [[ $FORCE_OFFLINE == true ]] && echo ' (--offline)' )"
 
 # ─── --packages-only: the runtime packages and NOTHING else (v1.2.0) ────────
 # For a host that is UPGRADED, not installed: install/upgrade-full.sh patches
@@ -1476,7 +1541,7 @@ fi
 # ─── a reinstall stops the service FIRST ───────────────────────────────────
 # Round 4 (sec-review TM-SEC-002, CWE-367): BEFORE root creates, chowns or
 # chmods anything the service account can write. The directories below sit
-# under ${APP_HOME}, which that account owns, and a running (or compromised)
+# under ${APP_HOME}, which that account owned until v1.3.3, and a running (or compromised)
 # service could swap one for a symlink between a check and the change. The
 # socket is stopped too: a connection to it would start the service again
 # (socket activation). safe_install_dir below does not trust a path either —
@@ -1495,7 +1560,9 @@ stop_for_reinstall
 
 # ─── directories ─────────────────────────────────────────────────────────────
 info "Creating application directories..."
-safe_install_dir 750 "$APP_USER" "$APP_USER" "$APP_HOME"
+# root's, readable by the service account's group (REG-0085, v1.3.4): it owns
+# data/ and logs/ below and nothing else in here.
+safe_install_dir 750 root "$APP_USER" "$APP_HOME"
 safe_install_dir 750 "$APP_USER" "$APP_USER" "$LOG_DIR"
 # 0700, not 0750 (v1.1.0): it holds the audit database. enforce_audit_db_modes
 # below is the authority for it and for tm.db.
@@ -1575,7 +1642,6 @@ success "Python environment ready (${VENV_DRIFT})"
 # swap a -wal file between the check and the change (round 2, sec-review).
 info "Installing backend (tm/)..."
 rsync -a --delete "${SCRIPT_DIR}/tm/" "${APP_HOME}/tm/"
-chown -R "$APP_USER:$APP_USER" "${APP_HOME}/tm"
 chown -R "$APP_USER:$APP_USER" "$LOG_DIR" "$DATA_DIR"
 # A reinstall over a v1.0.x host finds tm.db at 0644 and data/ at 0750.
 enforce_audit_db_modes
@@ -1584,8 +1650,8 @@ cat > "${APP_HOME}/wsgi.py" <<'WSGI'
 from tm.app import create_app
 application = create_app()
 WSGI
-chown "$APP_USER:$APP_USER" "${APP_HOME}/wsgi.py"
-success "Backend installed"
+APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || die "The application code could not be made root-owned: ${APP_LOCK}"
+success "Backend installed (root-owned; ${APP_USER} writes only data/ and logs/)"
 
 # ─── frontend lib: Vue.js ────────────────────────────────────────────────────
 # Version AND hash come from install/upgrade-full.sh — the single pin, same as
@@ -1997,6 +2063,14 @@ if can_access "$APP_USER" -w "$CONFIG_DIR"; then
      Fix: sudo chown root:${APP_USER} ${CONFIG_DIR}; sudo chmod 750 ${CONFIG_DIR}"
 fi
 success "Permission boundary verified: the app owns clusters.d and cannot write config.yaml"
+# REG-0085 (v1.3.4): nor its own code, asked the same way.
+for _p in "$APP_HOME" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py" "$VENV"; do
+    if can_access "$APP_USER" -w "$_p"; then
+        die "${APP_USER} can WRITE ${_p}: the service account could replace the code it runs.
+     Look for a POSIX ACL (getfacl ${_p}); the owner and mode were set by this run."
+    fi
+done
+success "Code boundary verified: the app cannot write ${APP_HOME} or the code in it"
 
 # ─── start and verify ───────────────────────────────────────────────────────
 # The end state is a RUNNING service, measured — not a list of next steps. The

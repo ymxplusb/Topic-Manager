@@ -106,8 +106,8 @@ const TopicsTab = {
             this.selected = new Set();
             await this.fetch();
         },
-        onCreated()  { this.showCreate = false; this.fetch(); },
-        onDeleted()  { this.deleteTopic = null; this.fetch(); },
+        async onCreated()  { this.showCreate = false; await this.fetch(); },
+        async onDeleted()  { this.deleteTopic = null; await this.fetch(); },
         async downloadConfig(t) {
             const qs = this.clusterId ? `?cluster=${this.clusterId}` : '';
             const r   = await fetch(`/api/topics/${encodeURIComponent(t.name)}/config${qs}`);

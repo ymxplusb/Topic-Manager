@@ -288,13 +288,26 @@ tm_case "upgrade-phase-8-venv-then-pip-then-lock-then-drift" linux o_upgrade_ord
 # 0755/0644 by their execute bit, symlinks left as links.
 _assert_root_venv() {
     local bad
-    bad="$(find "$1" \( ! -user root -o ! -group root \) -print)"
+    bad="$(find "$1" \( ! -user root -o ! -group root \) -print)" || _tm_afail "find failed on $1"
     [ -z "$bad" ] || _tm_afail "not root:root after the install: $(head -n 3 <<<"$bad")"
-    bad="$(find "$1" \( \( -type d ! -perm 0755 \) -o \( -type f ! -perm 0755 ! -perm 0644 \) \) -print)"
+    bad="$(find "$1" \( \( -type d ! -perm 0755 \) -o \( -type f ! -perm 0755 ! -perm 0644 \) \) -print)" || _tm_afail "find failed on $1"
     [ -z "$bad" ] || _tm_afail "modes not 0755/0644: $(head -n 3 <<<"$bad")"
     [ -L "$1/bin/python3" ] || _tm_afail "bin/python3 is no longer a link"
     tm_assert_eq 755 "$(stat -c '%a' "$1/bin/pip")" "an entry point lost its execute bit"
     tm_assert_eq 644 "$(stat -c '%a' "$1/pyvenv.cfg")" "pyvenv.cfg is not 0644"
+}
+# _assert_root_code <app-home> — REG-0085: root:<service group> 0750, the code
+# root:root and unwritable, and the service account CANNOT rename the venv
+# away (the escape the entry describes), asked by trying it.
+_assert_root_code() {
+    local bad
+    tm_assert_eq "root ${TM_WEB_USER} 750" "$(stat -c '%U %G %a' "$1")" "the application directory"
+    bad="$(find "$1/tm" "$1/wsgi.py" \( ! -user root -o ! -group root -o -perm /022 \) -print)" \
+        || _tm_afail "find failed on the code under $1"
+    [ -z "$bad" ] || _tm_afail "code that is not root's: $(head -n 3 <<<"$bad")"
+    if sudo -u "$TM_WEB_USER" mv "$1/venv" "$1/venv-moved" 2>/dev/null; then
+        _tm_afail "the service account renamed the venv away"
+    fi
 }
 o_install_order() {
     # REG-0078: the venv is handed over app-owned and world-writable (as an
@@ -340,25 +353,77 @@ r_lock_down() {
 }
 tm_case "lock-down-venv-makes-it-roots-without-following-links" linux,chown r_lock_down
 
+# REG-0087: a venv directory that is a link elsewhere is refused, wherever it
+# points; the venv's own lib64 -> lib is not. REG-0088: find failing is a
+# failure, not "nothing found".
+r_lock_down_refuses() {
+    local blk V="${TM_TMP}/v" out="${TM_TMP}/open"; blk="$(_block "$(tm_install_sh)")"
+    _lock() { RC=0; bash -c "${blk}"$'\n''lock_down_venv "$1"' _ "$V" > "${TM_TMP}/out" 2>&1 || RC=$?; }
+    "$REAL_PY" "$FAKE_VENV" "$V" --clear
+    [ -e "$V/lib64" ] || ln -s lib "$V/lib64"
+    _lock; tm_assert_rc 0 "$RC" "a plain venv was refused: $(cat "${TM_TMP}/out")"
+    mv "$V/bin" "$out"; chmod 777 "$out"; ln -s "$out" "$V/bin"
+    _lock; tm_assert_rc 1 "$RC" "bin/ linked to a world-writable directory passed"
+    grep -q "bin is a link to a directory" "${TM_TMP}/out" || _tm_afail "the link was not named: $(cat "${TM_TMP}/out")"
+    tm_assert_eq 777 "$(stat -c '%a' "$out")" "the link's target was changed"
+    rm "$V/bin"; mv "$out" "$V/bin"
+    mkdir "$out"; ln -s "$out" "$V/${SPREL}/pkg"
+    _lock; tm_assert_rc 1 "$RC" "a linked package directory passed"
+    rm "$V/${SPREL}/pkg"; ln -sfn "$out" "$V/lib64"
+    _lock; tm_assert_rc 1 "$RC" "lib64 linked out of the venv passed"
+    ln -sfn lib "$V/lib64"
+    _lock; tm_assert_rc 0 "$RC" "the repaired venv was refused: $(cat "${TM_TMP}/out")"
+    # find that prints nothing and fails, on the closing check only.
+    mkdir -p "${TM_TMP}/stub"
+    printf '#!/bin/sh\ncase "$*" in *"-perm /022"*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v find)" > "${TM_TMP}/stub/find"
+    chmod 755 "${TM_TMP}/stub/find"
+    RC=0; PATH="${TM_TMP}/stub:$PATH" bash -c "${blk}"$'\n''lock_down_venv "$1"' _ "$V" > "${TM_TMP}/out" 2>&1 || RC=$?
+    tm_assert_rc 1 "$RC" "a find that failed was read as 'nothing found'"
+    grep -q "find failed on" "${TM_TMP}/out" || _tm_afail "the failure was not named: $(cat "${TM_TMP}/out")"
+}
+tm_case "lock-down-venv-refuses-linked-directories-and-a-failed-find" linux,chown r_lock_down_refuses
+
 r_upgrade_phase10() {
     local H="${TM_TMP}/app"
-    mkdir -p "$H/tm"; : > "$H/wsgi.py"
+    mkdir -p "$H/tm"; : > "$H/wsgi.py"; : > "$H/tm/app.py"
+    chown -R "$TM_WEB_USER" "$H"; chmod 666 "$H/tm/app.py"
     STUB_VENV_OWNER="$TM_WEB_USER" "$REAL_PY" "$FAKE_VENV" "$H/venv" --clear
     {
         echo 'set -euo pipefail'
         echo 'fail() { echo "[FAIL] $*"; exit 1; }; apply_baseline() { :; }; safe_install_dir() { :; }'
         _block "$(tm_upgrade_sh)"
         echo "APP_HOME='$H'; VENV='$H/venv'; APP_USER='$TM_WEB_USER'"
-        tm_extract_between "$(tm_upgrade_sh)" '^chown -R "\$\{APP_USER\}:\$\{APP_USER\}" "\$\{APP_HOME\}/tm"' '^apply_baseline "\$\{APP_HOME\}/logs"'
+        tm_extract_between "$(tm_upgrade_sh)" '^APP_LOCK=' '^apply_baseline "\$\{APP_HOME\}/logs"'
         echo 'echo PHASE10-DONE'
     } > "${TM_TMP}/p10.sh"
     RC=0; bash "${TM_TMP}/p10.sh" > "${TM_TMP}/out" 2>&1 || RC=$?
     tm_assert_rc 0 "$RC" "the upgrade ownership step failed: $(cat "${TM_TMP}/out")"
     tm_assert_grep PHASE10-DONE "${TM_TMP}/out" "the step did not run to its end"
     _assert_root_venv "$H/venv"
-    tm_assert_eq "$TM_WEB_USER" "$(stat -c '%U' "$H/tm")" "tm/ is no longer the service account's"
+    # REG-0085: the code and the directory holding it are root's too.
+    _assert_root_code "$H"
 }
 tm_case "upgrade-phase-10-leaves-the-venv-roots" linux,chown r_upgrade_phase10
+
+o_install_backend() {
+    # REG-0085, install.sh: a tree an older release left to the service account.
+    local H="${TM_TMP}/app"
+    mkdir -p "$H/tm" "$H/venv"; : > "$H/tm/app.py"
+    chown -R "$TM_WEB_USER" "$H"; chmod 666 "$H/tm/app.py"
+    {
+        echo 'set -euo pipefail'
+        echo 'die() { echo "[FAIL] $*"; exit 1; }; success() { echo "[OK] $*"; }'
+        _block "$(tm_install_sh)"
+        echo "APP_HOME='$H'; APP_USER='$TM_WEB_USER'"
+        tm_extract_between "$(tm_install_sh)" '^cat > "\$\{APP_HOME\}/wsgi.py"' '^success "Backend installed'
+        echo 'echo BACKEND-DONE'
+    } > "${TM_TMP}/be.sh"
+    RC=0; bash "${TM_TMP}/be.sh" > "${TM_TMP}/out" 2>&1 || RC=$?
+    tm_assert_rc 0 "$RC" "the backend ownership step failed: $(cat "${TM_TMP}/out")"
+    tm_assert_grep BACKEND-DONE "${TM_TMP}/out" "the step did not run to its end"
+    _assert_root_code "$H"
+}
+tm_case "install-sh-leaves-the-code-and-its-directory-roots" linux,chown o_install_backend
 
 # ─── the drift check ─────────────────────────────────────────────────────────
 d_drift() {

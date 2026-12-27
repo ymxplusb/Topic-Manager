@@ -1,4 +1,4 @@
-# Jarvis Topic Manager v1.3.3
+# Jarvis Topic Manager v1.3.4
 
 **Standalone Kafka topic administration frontend for the Jarvis ecosystem.**
 
@@ -111,7 +111,7 @@ The script, in order:
 - v1.2.0: installs the root apply helper (`/usr/libexec/topic-manager/tm-apply`), its four one-shot units, the daily `topic-manager-audit-prune.timer`, `topic-manager-apply-audit.path` (audits each apply result as it lands, through `topic-manager-apply-audit.service`), and the Settings-managed nginx/rsyslog files (release defaults, only where absent); keeps `systemd-timesyncd` or installs `chrony` (see [Host settings](#host-settings-v120)); then APPLIES the saved host settings through the same path as the Settings button, so what is live is recorded from the first minute. Optional flags seed those settings: `--syslog-host/--syslog-port/--syslog-protocol/--syslog-app-id/--syslog-ca`, `--ntp-server`, `--no-http-redirect`, `--install-chrony`; a bad value stops the install before anything is changed
 - Installs the nginx site, the certificate (yours, an existing one, or the self-signed placeholder) and sets `ssl_protocols TLSv1.2 TLSv1.3` in `/etc/nginx/nginx.conf` — backed up, `nginx -t`'d, and put back if the test fails
 - Opens 443/tcp in ufw if ufw is active — and 80/tcp only while the HTTP redirect is on (with `--no-http-redirect`, never; turning the redirect off in Settings closes it again)
-- Verifies, as the service account, that the app can write `clusters.d` and cannot write `config.yaml`
+- Verifies, as the service account, that the app can write `clusters.d` and cannot write `config.yaml` or its own code
 - **Starts the service**, waits for `/api/health`, and measures `tm.db` 0600 / `data/` 0700
 - v1.3.0: creates the site's own logs (`/var/log/nginx/topic-manager-{access,error}.log`) 0640 `www-data:adm` before nginx can create them world-readable (rotated copies are set to the same; Ubuntu's `/etc/logrotate.d/nginx` keeps them so with `create 0640 www-data adm`, which the compliance check verifies), installs the DoD access-log format (`/etc/nginx/conf.d/topic-manager-log-format.conf`), and ends with the **host STIG checks** (the root helper's `tm-apply compliance --report`, read-only): host state the product does not own — the web server account's shell, groups and password lock, other files under `/etc/nginx`, loaded nginx modules — is reported and never changed; a FAIL on the product's own files stops the install
 
@@ -121,7 +121,7 @@ The script, in order:
 curl -sk https://localhost/api/health
 ```
 
-should return `{"status":"ok","version":"1.3.3"}`. Open `https://<server-name>/`, sign in as a
+should return `{"status":"ok","version":"1.3.4"}`. Open `https://<server-name>/`, sign in as a
 member of the required group, and add your Kafka clusters in **Settings → General → Cluster
 Profiles** — a new install starts with none.
 
@@ -466,7 +466,7 @@ the root helper `/usr/libexec/topic-manager/tm-apply` with the domain as its onl
 The helper trusts nothing it is handed: it opens the staging file without following
 symlinks, requires it to be a private regular file owned by `topic-manager`, re-validates
 every value against its **own root-owned copy** of the rules, and never executes anything
-under `/opt/topic-manager` (the service account's tree) — it is the system `python3 -I`,
+under `/opt/topic-manager` (the application's tree) — it is the system `python3 -I`,
 standard library only. Then: **validate → render → test** (`rsyslogd -N1`, `chronyd -p`,
 `nginx -t`, host `openssl`) **→ back up → install → test again → reload → verify**, and on
 any failure after the install it puts the backup back, reloads, and checks the restore byte
@@ -614,6 +614,10 @@ the mount namespace are. Both are in place, and both are checked by the upgrade.
 
 Upgrades are run by **`install/upgrade-full.sh`**, which is the only supported upgrade path in this repo. It is version-agnostic: it upgrades whatever is installed — including v1.0.0 — to whatever the source tree it fetches declares in `tm/VERSION`. It audits the host first, takes a verified backup before touching anything, and rolls back automatically if a phase fails.
 
+The root preflight uses the OS packages `python3-yaml` for configuration and
+`python3-ldap3` for the service-bind probe. On an older host, install these
+from the OS package source or the offline bundle before running the upgrade.
+
 What it does, in order:
 
 | Phase | |
@@ -662,9 +666,10 @@ not chmod or delete anything beforehand:
 What to check:
 
 - **The version the host reports** (`curl -sk https://localhost/api/health`) is `1.0.6`,
-  `1.1.0` or `1.1.1`. A host reporting an older 1.0.x version has no shipped list here: the
-  upgrade still runs, but a rollback to its restore point retires nothing and ends RESTORE
-  INCOMPLETE with the list.
+  `1.1.0` or `1.1.1`. 1.0.0 to 1.0.5 are **out of support** as a
+  starting point (decided for v1.3.4: those releases have no tags to take a file list from). The
+  upgrade still runs, but its rollback retires nothing and ends RESTORE INCOMPLETE with the
+  list, so take a VM snapshot first and roll back with that.
 - **After an earlier attempt that rolled back** (v1.3.0 left the newer release's units on a
   1.0.x host), revert the vCSA snapshot taken before that attempt if you have it. If not,
   `--backup-only` now says `... names release 1.3.0, not the installed v1.0.6` and does not
@@ -759,6 +764,16 @@ sudo bash install/upgrade-full.sh --audit-only --repo-url <your-git-url> --repo-
     --syslog-host <collector>       # or --no-remote-syslog: see "where the audit trail goes" below
 ```
 `--audit-only` changes nothing and exits **0** clear, **1** warnings only, **2** blockers present. Resolve every blocker before going further — they are the failures that otherwise appear an hour later as "nobody can log in".
+
+**`--audit-only` exit 1: which warnings are safe to go past.** A warning is one of two kinds:
+
+- **What the upgrade itself changes**, and says so ("this upgrade sets ...", "the lock pins ..."):
+  `tm.db mode`, `application folder owner`, `venv ...`, TLS 1.0/1.1. Proceed; the upgrade is the fix.
+- **How the host was already**, which the upgrade neither causes nor fixes: `rsyslog-openssl`
+  absent, the consent notice off, no group re-check (no LDAP service account). Proceed. Each is a
+  decision for this site and can be changed in Settings, or with `--packages-only`, at any time.
+
+Stop for any other warning until you know what it means. Exit 2 always means stop.
 
 **Step 4 — Take the verified restore point** (no syslog flag: `--backup-only` changes
 nothing, so it does not ask; it exits 0 and notes any blocker that still stands):
@@ -865,6 +880,11 @@ release's shipped file list (read from those releases' own install code) stands 
 restore point of any other release with no manifest retires **nothing**, and `--restore` ends
 `RESTORE INCOMPLETE`, listing what it could not judge.
 
+**What a rollback loses.** `--restore` puts back the audit database of the restore point, so every
+audit row written after it was taken, sign-ins included, is gone from this host. To keep them,
+download the CSV (Audit tab > Export) before you roll back; rows already forwarded stay on your
+collector.
+
 **The verdict.** `--restore` exits 0 only when the service answers healthy **as the version
 the restore point holds** (`manifest/state.env`) and nothing went wrong. Otherwise it prints
 `RESTORE INCOMPLETE — N problem(s)`, one line each — the service answering another version or
@@ -929,8 +949,8 @@ that is your answer. `--backup-only` needs neither — it changes nothing, so it
 
 ```bash
 sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --audit-only --offline --syslog-host <collector>
-#   exit 0 = clear; 1 = WARNINGS only (proceed when each is a change this release makes on
-#   purpose); 2 = BLOCKERS: stop
+#   exit 0 = clear; 1 = WARNINGS only (which are safe to go past: Step 3 above);
+#   2 = BLOCKERS: stop
 sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --backup-only --offline
 #   a verified restore point: "Baseline recorded (N paths)" (no syslog flag: it changes nothing)
 sudo bash /var/lib/topic-manager/offline-src/install/upgrade-full.sh --offline --syslog-host <collector>
@@ -964,6 +984,10 @@ tail -n 1 ~/tm-upgrade.out    # RESULT: exit 0   = done: upgraded (or restored) 
 No `RESULT:` line yet means it is still running (`pgrep -af upgrade-full.sh`) — or was killed
 outright (a `kill -9`, a power loss), which nothing can report: read the log.
 
+**After it: the same checklist as online, the reboot included.** If the upgrade printed
+`REBOOT REQUIRED` (a library or kernel update the OS was already waiting on), reboot in your
+window, then work through Step 6 above.
+
 **A runtime package the release added.** The upgrade patches no OS package offline — there is
 no repository to reach — so a package a new release needs is not installed by it. v1.2.0 adds
 `rsyslog-openssl` (Remote syslog over **TLS** needs it; `--audit-only` warns when it is absent).
@@ -971,7 +995,7 @@ Install it from the same bundle, through the installer's own offline package pol
 as a private apt repository: never downgrade, never remove, never replace a FIPS package), with
 nothing else touched — no files, no configuration, no service:
 ```bash
-sudo bash /var/lib/topic-manager/offline-src/install.sh --packages-only
+sudo bash /var/lib/topic-manager/offline-src/install.sh --packages-only --offline
 ```
 
 - **`/var/lib/topic-manager/offline-src` is fixed.** The script does not search for the bundle and will stop with `Offline source not found` if it is anywhere else.
@@ -1008,11 +1032,13 @@ sha256sum -c topic-manager-offline-<version>.tar.gz.sha256
 sha256sum topic-manager-offline-<version>.tar.gz      # must equal the out-of-band value
 sudo install -d -m 700 -o root -g root /var/lib/topic-manager/install-src
 sudo tar xzf topic-manager-offline-<version>.tar.gz   -C /var/lib/topic-manager/install-src --strip-components=1
-sudo bash /var/lib/topic-manager/install-src/install.sh --ldap-url ... --ldap-base-dn ... --ldap-group ... \
+sudo bash /var/lib/topic-manager/install-src/install.sh --offline --ldap-url ... --ldap-base-dn ... --ldap-group ... \
     --syslog-host <collector>             # or --no-remote-syslog (v1.3.0: one of the two)
 ```
 
-It auto-detects offline mode. This is the one fresh-install procedure: docs/INSTALL.md section
+`--offline` installs from the bundle alone: it is refused, with nothing changed, if a part of the
+bundle is missing. Without it `install.sh` uses the internet wherever `pypi.org` answers, and the
+bundle is ignored. This is the one fresh-install procedure: docs/INSTALL.md section
 5b and the text `prepare-offline.sh` prints give the same commands.
 
 ---
@@ -1164,6 +1190,7 @@ In `clusters.d/clusters.yaml` (normally maintained from the Cluster Builder):
 - An action whose audit record cannot be written does not happen (503 `audit_unavailable`, CRIT to syslog); every audit record is also sent to syslog and can be forwarded off the host over TLS
 - Audit retention by age and row count, each prune audited in the same transaction; a capacity warning at a set percentage
 - Runs on a STIG'd, FIPS-mode Ubuntu 24.04 host. Known limitation: the `cryptography` and `confluent-kafka` wheels bundle their own OpenSSL, outside the host's validated module — see `SBOM.md` and docs/INSTALL.md section 10
+- v1.3.4: `/opt/topic-manager` and the code in it belong to root; the service account owns only `data/` and `logs/`
 - Audit database `tm.db` 0600 in a 0700 directory, owned by the service account; `UMask=0077` on the unit
 - HTTPOnly + Secure + SameSite=Lax session cookies, signed with HMAC-SHA-256
 - Cross-site request forgery (v1.2.0): every request that changes something — sign-in and the multipart certificate upload included — must be marked as this site's own, by the browser (`Sec-Fetch-Site: same-origin`) or by the header `X-TM-Request: 1`, which the web UI adds to every such request. Anything else is refused with 403. **A script calling the API must send `X-TM-Request: 1`** on POST/PUT/DELETE

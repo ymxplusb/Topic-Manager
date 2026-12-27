@@ -31,14 +31,21 @@ here, and every stored path is re-checked against the cert directory on load.
 Copyright (c) 2025-2026 James Rodman. All Rights Reserved.
 """
 import binascii
+import contextlib
 import logging
 import os
 import re
 import tempfile
+import time
 
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+
+try:
+    import fcntl
+except ImportError:                     # pragma: no cover - a Windows workstation
+    fcntl = None
 
 log = logging.getLogger(__name__)
 
@@ -73,8 +80,18 @@ _BOOTSTRAP_RE = re.compile(r'^[A-Za-z0-9._-]+:\d{1,5}(,[A-Za-z0-9._-]+:\d{1,5})*
 _MAX_PEM_BYTES = 64 * 1024
 
 
+#: How long one save waits for another worker's to finish. A save is a parse
+#: and a few small file writes, so reaching this means something is stuck.
+LOCK_WAIT_S = 10
+_LOCK_POLL_S = 0.05
+
+
 class ClusterError(ValueError):
     """A rejected cluster definition. Carries a message meant for the user."""
+
+
+class ClusterStoreBusy(RuntimeError):
+    """Another worker held the cluster store for longer than LOCK_WAIT_S."""
 
 
 # ── locations ─────────────────────────────────────────────────────
@@ -197,9 +214,11 @@ def _sanitise_loaded(cluster):
 
 
 # ── saving ────────────────────────────────────────────────────────
-def save_clusters(clusters):
+def save_clusters(clusters, on_replaced=None):
     """
-    Replace the clusters file atomically.
+    Replace the clusters file atomically. `on_replaced` is called the moment
+    the new file is live, so a caller knows which side of that line a later
+    failure fell on.
 
     Never truncate-then-write: four workers can save concurrently, and a
     truncated file that is never re-written loses every cluster profile. The
@@ -228,20 +247,126 @@ def save_clusters(clusters):
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o640)
         os.replace(tmp, path)
+        if on_replaced is not None:
+            on_replaced()
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
 
-    # Make the rename itself durable. O_DIRECTORY is a POSIX capability, not an
-    # error to swallow: Windows has no such open, and the tests run on both.
+    invalidate_cache()
+    _fsync_directory(directory)
+
+
+def _fsync_directory(directory):
+    # O_DIRECTORY is a POSIX capability. Windows has no such open.
     if hasattr(os, 'O_DIRECTORY'):
         dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(dfd)
         finally:
             os.close(dfd)
-    invalidate_cache()
+
+
+# ── one change at a time (REG-0023, REG-0039) ─────────────────────
+class _Change:
+    """One read-change-save of the store, made under the lock.
+
+    `created` are the certificate files this change wrote, `replaced` the ones
+    the saved profile no longer names. Exactly one of the two sets is deleted
+    at the end: the created ones when the profile list was not saved, the
+    replaced ones when it was. Until the save, the previous profile and every
+    file it names are untouched.
+    """
+
+    def __init__(self):
+        self.created = []
+        self.replaced = []
+        self.saved = False
+        self.durability_error = None
+        self.profiles = []
+
+    def _mark_saved(self):
+        self.saved = True
+
+    def save(self, clusters):
+        self.profiles = clusters
+        try:
+            save_clusters(clusters, on_replaced=self._mark_saved)
+        except OSError as exc:
+            if not self.saved:
+                raise
+            self.durability_error = exc
+
+
+@contextlib.contextmanager
+def _store_lock():
+    """
+    Exclusive across the gunicorn workers. The atomic rename in save_clusters
+    prevents a truncated file, not a lost update: two workers that both read
+    the list before either saved it each write their own copy, and the first
+    change is gone. The lock is on the DIRECTORY, whose inode never changes;
+    a lock on clusters.yaml would be left on the old inode by every save.
+    """
+    if fcntl is None:                   # pragma: no cover - a Windows workstation
+        yield
+        return
+    fd = os.open(clusters_dir(), os.O_RDONLY)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ClusterStoreBusy('the cluster store was locked for more than %d seconds'
+                                           % LOCK_WAIT_S) from None
+                time.sleep(_LOCK_POLL_S)
+        yield
+    finally:
+        os.close(fd)                    # closing the descriptor releases the lock
+
+
+@contextlib.contextmanager
+def change():
+    """
+    The only way a route changes the store. Everything the change depends on
+    must be READ INSIDE the block: the cache is dropped once the lock is held,
+    so the next load sees what the previous holder saved.
+    """
+    with _store_lock():
+        invalidate_cache()
+        txn = _Change()
+        try:
+            yield txn
+        except BaseException:
+            # Not saved: the new files belong to nobody. Saved, and something
+            # failed after it: the profile names the new files, and the old
+            # ones are kept too, because the rename may not be on disk yet.
+            if not txn.saved:
+                _discard_all(txn.created)
+            raise
+        if txn.durability_error is None:
+            if txn.saved:
+                _discard_all(txn.replaced, txn.profiles)
+            else:
+                _discard_all(txn.created)
+
+
+def _discard_all(paths, profiles=()):
+    """Clean-up after the outcome is settled: a file that cannot be removed is
+    logged and left, it does not turn a finished change into a failed one."""
+    if not paths:
+        return
+    referenced = {os.path.realpath(c[field]) for c in profiles for field in CERT_FIELDS
+                  if c.get(field)}
+    for path in paths:
+        try:
+            if os.path.realpath(path) not in referenced:
+                discard_cert(path)
+        except OSError:
+            log.exception('could not remove the unused certificate file %s', path)
 
 
 # ── validation ────────────────────────────────────────────────────
@@ -359,8 +484,16 @@ def store_cert(cluster_id, field, pem_text):
     path = os.path.join(directory, '%s-%s-%s.pem' % (cluster_id, kind, suffix))
 
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'wb') as fh:
-        fh.write(blob)
+    try:
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(blob)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _fsync_directory(directory)
+        _fsync_directory(os.path.dirname(os.path.abspath(directory)))
+    except BaseException:
+        os.unlink(path)
+        raise
     return path
 
 
@@ -377,14 +510,50 @@ def discard_cert(path):
         os.unlink(resolved)
 
 
-def apply_material(cluster, data, previous=None):
+def _merge_cert(cluster, data, txn, previous, pem_field, path_field):
+    """One cert field: a new upload, an explicit clear, or the previous path."""
+    old = previous.get(path_field)
+    pem = data.get(pem_field)
+    if pem:
+        cluster[path_field] = store_cert(cluster['id'], path_field, pem)
+        txn.created.append(cluster[path_field])
+    elif old and not data.get(path_field + '_clear'):
+        cluster[path_field] = old
+        return
+    if old:
+        txn.replaced.append(old)
+
+
+def _drop_tls_material(cluster, txn, previous):
+    """Switching a profile back to PLAINTEXT must not leave TLS material
+    attached to it, or a later switch back silently reuses stale certs."""
+    for path_field in CERT_FIELDS:
+        uploaded = cluster.pop(path_field, None)
+        for path in (uploaded, previous.get(path_field)):
+            if path and path not in txn.replaced:
+                txn.replaced.append(path)
+
+
+def _merge_password(cluster, data, previous):
+    password = data.get('sasl_password')
+    if password:
+        cluster['sasl_password'] = str(password)
+    elif previous.get('sasl_password'):
+        cluster['sasl_password'] = previous['sasl_password']
+    else:
+        raise ClusterError('sasl_password is required for %s'
+                           % cluster['security_protocol'])
+
+
+def apply_material(cluster, data, txn, previous=None):
     """
     Merge cert material and the SASL password into a validated cluster.
 
     Precedence per cert field: a new PEM upload replaces it, an explicit
     <field>_clear removes it, otherwise the previous profile's path is carried
-    forward. The replaced file is deleted only AFTER the new one is written, so
-    a failed parse never leaves a profile pointing at a file that is gone.
+    forward. Nothing is deleted here: the files written and the files no longer
+    named are recorded on `txn` (see change()), which removes the right set once
+    it is known whether the profile was saved.
 
     sasl_password is write-only: it is accepted, stored (librdkafka needs the
     literal value) and never returned by any route. An edit that omits it keeps
@@ -392,40 +561,13 @@ def apply_material(cluster, data, previous=None):
     credential.
     """
     previous = previous or {}
-    replaced = []
 
     for pem_field, path_field in CERT_PEM_FIELDS.items():
-        pem = data.get(pem_field)
-        if pem:
-            cluster[path_field] = store_cert(cluster['id'], path_field, pem)
-            if previous.get(path_field):
-                replaced.append(previous[path_field])
-        elif data.get(path_field + '_clear'):
-            if previous.get(path_field):
-                replaced.append(previous[path_field])
-        elif previous.get(path_field):
-            cluster[path_field] = previous[path_field]
-
+        _merge_cert(cluster, data, txn, previous, pem_field, path_field)
     if 'SSL' not in cluster['security_protocol']:
-        # Switching a profile back to PLAINTEXT must not leave TLS material
-        # attached to it, or a later switch back silently reuses stale certs.
-        for path_field in CERT_FIELDS:
-            cluster.pop(path_field, None)
-            if previous.get(path_field):
-                replaced.append(previous[path_field])
-
+        _drop_tls_material(cluster, txn, previous)
     if 'SASL' in cluster['security_protocol']:
-        password = data.get('sasl_password')
-        if password:
-            cluster['sasl_password'] = str(password)
-        elif previous.get('sasl_password'):
-            cluster['sasl_password'] = previous['sasl_password']
-        else:
-            raise ClusterError('sasl_password is required for %s'
-                               % cluster['security_protocol'])
-
-    for path in replaced:
-        discard_cert(path)
+        _merge_password(cluster, data, previous)
     return cluster
 
 

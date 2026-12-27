@@ -189,7 +189,8 @@ _build_phase10() {
         echo 'for _p in "${BASELINE_PATHS[@]}"; do case "$_p" in "$FAKEROOT"/*) ;; *) echo "REFUSING: $_p" >&2; exit 90 ;; esac; done'
         local f
         for f in record_baseline baseline_stream baseline_is_legacy baseline_assert_record \
-                 baseline_lookup apply_baseline safe_install_dir enforce_audit_db_modes                  normalise_frontend_ownership lock_down_venv; do
+                 baseline_lookup apply_baseline safe_install_dir enforce_audit_db_modes                  normalise_frontend_ownership lock_down_venv \
+                 root_owned_tree lock_down_app_home; do
             tm_extract_func "$UP" "$f"
         done
         tm_extract_line "$UP" '^baseline_has\(\)'
@@ -225,19 +226,17 @@ tm_case "phase10-on-a-v1.0.x-baseline-ends-0600-0700" modes,chown p_phase10_ends
 # call it AFTER the thing that would otherwise undo it.
 _line() { grep -nF -- "$2" "$1" | sed -n 1p | cut -d: -f1; }
 o_upgrade_order() {
-    local replay cpdb enforce
+    local replay enforce
     replay="$(_line "$UP" 'success "Re-applied recorded ownership/mode')"
-    cpdb="$(_line "$UP" 'cp -a "${BACKUP_DIR}/data/tm.consistent.db" "${APP_HOME}/data/tm.db"')"
     enforce="$(grep -n '^enforce_audit_db_modes$' "$UP" | sed -n 1p | cut -d: -f1)"
     tm_assert_nonempty "$replay"  "anchor: the Phase 10 replay loop was not found"
-    tm_assert_nonempty "$cpdb"    "anchor: the Phase 10 tm.db restore was not found"
     tm_assert_nonempty "$enforce" "Phase 10 no longer calls enforce_audit_db_modes — the
         baseline replay puts a v1.0.x host's 0644 straight back on tm.db"
-    [ "$enforce" -gt "$replay" ] && [ "$enforce" -gt "$cpdb" ] \
+    [ "$enforce" -gt "$replay" ] \
         || _tm_afail "enforce_audit_db_modes (line ${enforce}) runs BEFORE the replay
-        (${replay}) or the cp -a restore (${cpdb}) that it exists to override"
+        (${replay}) that it exists to override"
 }
-tm_case "upgrade-enforces-after-the-replay-and-the-restore" none o_upgrade_order
+tm_case "upgrade-enforces-after-the-replay" none o_upgrade_order
 
 o_restore_calls_it() {
     tm_extract_func "$UP" restore_from_backup > "${TM_TMP}/rfb"

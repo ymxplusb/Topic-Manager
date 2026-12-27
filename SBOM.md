@@ -1,10 +1,10 @@
 # Jarvis Topic Manager — Software Bill of Materials (SBOM)
 
-**Version:** 1.3.3
-**Date:** 2026-10-09
+**Version:** 1.3.4
+**Date:** 2026-12-23
 **Format:** CycloneDX-compatible markdown
 **Copyright:** (c) 2025–2026 James Rodman. All Rights Reserved.
-**SBOM Serial:** urn:topic-manager:sbom:1.3.3
+**SBOM Serial:** urn:topic-manager:sbom:1.3.4
 
 > The backend table below is generated from `requirements.txt`, which is the single source
 > of truth for every Python pin: `install/upgrade-full.sh` installs exactly these versions on
@@ -184,12 +184,12 @@ TLS session, no key agreement) and remains a known limitation as described above
 
 ## Vulnerability status
 
-Every pin above was checked against OSV.dev on **2026-10-09** (`tools/sca-check.sh`: 17 clean,
+Every pin above was checked against OSV.dev on **2026-12-23** (`tools/sca-check.sh`: 17 clean,
 0 vulnerable — the 8 direct pins including pip, the 8 transitive lock entries, Vue; 16 of 16
 lock entries checked) and carries no known advisory. The same run with pip 24.0 put back in the
-lock is RED (`pip 24.0 VULNERABLE`, six GHSA / six PYSEC ids, exit 1). pip 26.2.1 was the latest release on
-PyPI that day; the other Python pins were last re-measured as the latest stable releases on
-2026-09-26, and Vue 3.5.43 as the latest on npm (not re-measured for 1.3.3). Superseded pins and why they moved:
+lock was RED on 2026-10-09 (`pip 24.0 VULNERABLE`, six GHSA / six PYSEC ids, exit 1). pip 26.2.1 was the latest
+release on PyPI on that date; the other Python pins were last re-measured as the latest stable releases on
+2026-09-26, and Vue 3.5.43 as the latest on npm (not re-measured for 1.3.3 or 1.3.4). Superseded pins and why they moved:
 
 | Component | Was | Now | Reason |
 |---|---|---|---|
@@ -198,6 +198,7 @@ PyPI that day; the other Python pins were last re-measured as the latest stable 
 | Werkzeug | 3.1.3 | 3.1.8 | CVE-2026-21860, CVE-2025-66221, CVE-2026-27199 (moved in 1.0.2) |
 | Werkzeug | 3.1.8 | 3.1.9 | CVE-2026-102598 (moved in 1.3.1) |
 | pip (venv tooling) | 24.0 | 26.2.1 | CVE-2025-8869, CVE-2026-1703, CVE-2026-3219, CVE-2026-6357, CVE-2026-8643, CVE-2026-13346 — 24.0 was ensurepip's, unpinned and unscanned (moved in 1.3.3) |
+| pyasn1 (via ldap3) | 0.6.4 | 0.6.5 | CVE-2026-119194, CVE-2026-119195, CVE-2026-119196, CVE-2026-119197 (moved in 1.3.4) |
 | gunicorn | 26.0.0 | 26.2.0 | maintenance |
 | PyYAML | 6.0.2 | 6.0.3 | maintenance |
 | confluent-kafka | 2.14.0 | 2.15.0 | maintenance (moved in 1.0.2) |

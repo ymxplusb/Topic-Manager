@@ -552,12 +552,49 @@ PYVENV
 lock_down_venv() {   # lock_down_venv <venv>
     local v="$1" bad
     [[ -d "$v" && ! -L "$v" ]] || { echo "${v} is not a directory"; return 1; }
+    # REG-0087 (v1.3.4): the walk below never follows a link, so a directory
+    # that IS a link (bin -> somewhere writable) would be left as it was found
+    # and pass. python3 -m venv makes exactly one, lib64 -> lib.
+    bad="$(find "$v" -type l \( -xtype d -o -path "${v}/bin" -o -path "${v}/lib" \) ! -path "${v}/lib64" -print -quit)" \
+        || { echo "find failed on ${v}"; return 1; }
+    [[ -z "$bad" ]] || { echo "${bad} is a link to a directory; the venv must hold its own"; return 1; }
+    if [[ -L "${v}/lib64" && "$(readlink -- "${v}/lib64")" != lib ]]; then
+        echo "${v}/lib64 is a link to something other than lib"; return 1
+    fi
+    root_owned_tree "$v"
+}
+
+# root_owned_tree <path> — a directory tree or one file: owner root:root,
+# directories 0755, files 0755 if any execute bit is set else 0644, links
+# themselves and never their targets. 1 + the reason on stdout.
+root_owned_tree() {   # root_owned_tree <path>
+    local v="$1" bad
+    [[ -e "$v" && ! -L "$v" ]] || { echo "${v} is missing or a link"; return 1; }
     chown -R -h root:root -- "$v" || { echo "chown -R root:root failed on ${v}"; return 1; }
     find "$v" -type d -exec chmod 0755 {} + || { echo "chmod failed on the directories of ${v}"; return 1; }
     find "$v" -type f -perm /111 -exec chmod 0755 {} + || { echo "chmod failed on the executables of ${v}"; return 1; }
     find "$v" -type f ! -perm /111 -exec chmod 0644 {} + || { echo "chmod failed on the files of ${v}"; return 1; }
-    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)"
+    # REG-0088 (v1.3.4): a find that FAILED found nothing either.
+    bad="$(find "$v" \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" \
+        || { echo "find failed on ${v}"; return 1; }
     [[ -z "$bad" ]] || { echo "${bad} is not root:root and closed to group/other writes"; return 1; }
+}
+
+# lock_down_app_home <app-home> <app-user> — REG-0085 (v1.3.4): the directory
+# and the code in it are ROOT's. Until v1.3.3 the service account owned
+# /opt/topic-manager itself, and whoever owns a directory can rename what is in
+# it, so the root-owned venv could be moved away and replaced. The account
+# keeps data/ and logs/, the two places the unit lets the service write; it
+# reads the rest through its group. 1 + the reason on stdout.
+lock_down_app_home() {   # lock_down_app_home <app-home> <app-user>
+    local h="$1" u="$2" p why
+    [[ -d "$h" && ! -L "$h" ]] || { echo "${h} is not a directory"; return 1; }
+    # The directory first: from here on nobody but root can swap an entry.
+    chown -h "root:${u}" -- "$h" || { echo "chown failed on ${h}"; return 1; }
+    chmod 0750 -- "$h" || { echo "chmod failed on ${h}"; return 1; }
+    for p in "${h}/tm" "${h}/wsgi.py"; do
+        why="$(root_owned_tree "$p")" || { echo "$why"; return 1; }
+    done
 }
 # <<< v1.3.3 venv tooling and drift
 # Where a retired unit's RuntimeDirectory= lives (remove_retired_runtime).
@@ -1012,7 +1049,7 @@ safe_install_dir() {   # safe_install_dir <mode> <owner> <group> <path>
     # THROUGH FILE DESCRIPTORS (round 4, sec-review TM-SEC-002, CWE-367). The
     # old guard checked [[ -L ]] and then ran install -d, which resolves the
     # path AGAIN and chmods/chowns whatever is there by then: a window in
-    # which the service account (it owns ${APP_HOME}) could swap the
+    # which the service account (it owned ${APP_HOME} until v1.3.3) could swap the
     # directory, or any directory ABOVE it, for a symlink. Here every
     # component from / is opened relative to its parent's descriptor with
     # O_NOFOLLOW, and fchown/fchmod act on the descriptor that was opened, so
@@ -1226,7 +1263,7 @@ tls_keypair_matches() {
 # the same answers). v1.1.0 removed the application's built-in directory
 # defaults, so a config that relied on them would lock every user out.
 ldap_config_missing() {
-    "$1" - "$2" <<'PYKEYS'
+    "$1" -I - "$2" <<'PYKEYS'
 import sys
 from urllib.parse import urlsplit
 try:
@@ -2134,8 +2171,7 @@ rollback() {
         warn "Restore the vCSA snapshot taken before this run."
         return 1
     fi
-    restore_from_backup "$BACKUP_DIR" || true
-    return 1
+    restore_from_backup "$BACKUP_DIR"
 }
 
 # ─── standalone backup management modes ──────────────────────────────────────
@@ -2166,6 +2202,44 @@ if [[ -n "$RESTORE_TS" ]]; then
     exit 0
 fi
 
+BACKUP_ACTIVE_UNITS=()
+
+verify_backup_writers_stopped() {
+    local unit load state
+    for unit in "$@"; do
+        load="$(systemctl show --property=LoadState --value "$unit")" || return 1
+        if [[ "$load" == not-found ]]; then
+            continue
+        fi
+        state="$(systemctl show --property=ActiveState --value "$unit")" || return 1
+        [[ "$state" == inactive ]] || { warn "${unit} is ${state:-unknown}"; return 1; }
+    done
+}
+
+stop_backup_writers() {
+    local unit load state
+    local units=()
+    for unit in "$@"; do
+        load="$(systemctl show --property=LoadState --value "$unit")" || return 1
+        case "$load" in
+            not-found) continue ;;
+            loaded|masked) ;;
+            *) return 1 ;;
+        esac
+        state="$(systemctl show --property=ActiveState --value "$unit")" || return 1
+        case "$state" in
+            active|activating|reloading) BACKUP_ACTIVE_UNITS+=("$unit") ;;
+            inactive|failed|deactivating) ;;
+            *) return 1 ;;
+        esac
+        units+=("$unit")
+    done
+    for unit in "${units[@]}"; do
+        systemctl stop "$unit" || return 1
+    done
+    verify_backup_writers_stopped "$@"
+}
+
 # EXIT, not ERR. bash does NOT fire an ERR trap on `exit`, and fail() ends in
 # `exit 1` — so an ERR trap left the rollback dead on all 16 fail() call sites
 # that sit AFTER the destructive phase, which is precisely where it was needed.
@@ -2177,7 +2251,11 @@ fi
 _on_exit() {
     local rc=$?
     trap - EXIT
-    [[ $rc -ne 0 ]] && rollback || true
+    if [[ $rc -ne 0 ]] && rollback; then
+        if [[ -n "${BACKUP_ACTIVE_UNITS[*]:-}" ]]; then
+            systemctl start "${BACKUP_ACTIVE_UNITS[@]}" || warn "Could not restart all previously active units."
+        fi
+    fi
     result_line "$rc"
     exit $rc
 }
@@ -2405,6 +2483,17 @@ if [[ -f "${APP_HOME}/data/tm.db" ]]; then
     fi
 fi
 
+# v1.3.4 (REG-0085) takes the code away from the service account. A WARN for
+# the same reason as tm.db: the upgrade itself is the fix.
+if [[ -d "$APP_HOME" ]]; then
+    HOME_OWNER_NOW="$(stat -c '%U' "$APP_HOME" 2>/dev/null || echo '?')"
+    if [[ "$HOME_OWNER_NOW" == root ]]; then
+        row PASS "application folder owner" "root"
+    else
+        row WARN "application folder owner" "${HOME_OWNER_NOW} — this upgrade makes ${APP_HOME} and the code in it root's; data/ and logs/ stay the service account's"
+    fi
+fi
+
 echo
 echo "  ── venv packages (v1.3.3: exactly the lock, pip included)"
 # The INSTALLED venv against the lock of the release this script belongs to.
@@ -2475,8 +2564,7 @@ phase "Phase 3 — Upgrade blockers (v${INSTALLED_VER} → target)"
 # this phase exists to perform. The overrides live in the unit's Environment= /
 # EnvironmentFile= (drop-ins included), not in the operator's shell, so read
 # there too.
-CFG_PY_BIN="python3"
-[[ -x "${VENV}/bin/python3" ]] && CFG_PY_BIN="${VENV}/bin/python3"
+CFG_PY_BIN=/usr/bin/python3
 
 RESOLVE_PY="$(mktemp)"; chmod 600 "$RESOLVE_PY"
 cat > "$RESOLVE_PY" <<'PYRESOLVE'
@@ -2565,7 +2653,7 @@ PYRESOLVE
 # whole section exists to remove.
 resolve_cfg() {
     local out
-    out="$("$CFG_PY_BIN" "$RESOLVE_PY" "$CONFIG_FILE" "${SERVICE}.service" "$1" "$2" 2>/dev/null || true)"
+    out="$("$CFG_PY_BIN" -I "$RESOLVE_PY" "$CONFIG_FILE" "${SERVICE}.service" "$1" "$2" 2>/dev/null || true)"
     out="${out%%$'\n'*}"
     case "$out" in
         unit-env\|*|shell-env\|*|config\|*|none\|*|error\|*) printf '%s' "$out" ;;
@@ -2616,12 +2704,6 @@ LDAP_SRV_RAW="$(grep -m1 -oP 'ldap_server:\s*"?\K[^"]+' "$CONFIG_FILE" 2>/dev/nu
 LDAP_PY="$(mktemp)"; chmod 600 "$LDAP_PY"
 cat > "$LDAP_PY" <<'PYLDAP'
 import os, ssl, sys, yaml
-try:
-    from ldap3 import Server, Connection, ALL, SIMPLE, Tls
-    from ldap3.core.exceptions import LDAPException, LDAPBindError
-except Exception:
-    # NOT a SKIP: the probe did not run, so nothing about the bind is known.
-    print("ERROR|ldap3 not importable in this interpreter"); sys.exit(0)
 
 cfg = yaml.safe_load(open(sys.argv[1])) or {}
 a   = cfg.get('auth', {}) or {}
@@ -2638,6 +2720,13 @@ if not (dn and pw and 'CHANGE_ME' not in pw):
 if not url.lower().startswith('ldaps'):
     print("WARN|ldap_server is not ldaps:// — the new version enforces CERT_REQUIRED only for ldaps")
     sys.exit(0)
+
+try:
+    from ldap3 import Server, Connection, ALL, SIMPLE, Tls
+    from ldap3.core.exceptions import LDAPException, LDAPBindError
+except Exception:
+    # NOT a SKIP: the probe did not run, so nothing about the bind is known.
+    print("ERROR|install the system python3-ldap3 package to test the bind"); sys.exit(0)
 
 ca = a.get('ldap_ca_cert') or None
 try:
@@ -2697,7 +2786,7 @@ elif [[ -n "$LDAP_CACHE" && -f "$LDAP_CACHE" ]]; then
     warn "  which under v1.0.2+ is itself a total authentication outage."
     warn "  Change the DN or password to force a fresh attempt, or delete ${LDAP_CACHE}."
 else
-    LDAP_RES="$(TM_LDAP_BIND_PASSWORD="$LDAP_PW" "$CFG_PY_BIN" "$LDAP_PY" "$CONFIG_FILE" 2>/dev/null \
+    LDAP_RES="$(TM_LDAP_BIND_PASSWORD="$LDAP_PW" "$CFG_PY_BIN" -I "$LDAP_PY" "$CONFIG_FILE" 2>/dev/null \
                 || echo 'ERROR|the bind probe exited non-zero')"
     # Cache only a FAILING verdict. A success is cheap to repeat and must not
     # be allowed to go stale after a password rotation.
@@ -2743,7 +2832,7 @@ case "$LDAP_KEYS_MISSING" in
         row BLOCK "directory settings in config.yaml" "could not be checked (${LDAP_KEYS_MISSING#ERROR:})"
         LDAP_KEYS_HARD_BLOCK=true
         warn "  ${CFG_PY_BIN} could not read ${CONFIG_FILE} with PyYAML, so this check cannot say"
-        warn "  the directory is configured. Fix that and re-run." ;;
+        warn "  the directory is configured. Ensure the system python3-yaml package is installed and re-run." ;;
     *)
         row BLOCK "directory settings in config.yaml" "missing: ${LDAP_KEYS_MISSING}"
         LDAP_KEYS_HARD_BLOCK=true
@@ -2974,6 +3063,17 @@ record_baseline "$PERM_BASELINE"
 success "Baseline recorded ($(baseline_count "$PERM_BASELINE") paths)"
 cp -a "$AUDIT_REPORT" "${BACKUP_DIR}/manifest/permission-audit.txt" 2>/dev/null || true
 
+# Backup-only and blocked runs keep serving. A full upgrade must take its
+# restore point after stopping the activation units and draining the writers.
+BACKUP_WRITER_UNITS=("${SERVICE}.socket" topic-manager-audit-prune.timer
+                     topic-manager-apply-audit.path "${SERVICE}.service"
+                     topic-manager-audit-prune.service topic-manager-apply-audit.service)
+if [[ $BACKUP_ONLY != true && $LDAP_KEYS_HARD_BLOCK != true && $SYSLOG_HARD_BLOCK != true ]] &&
+   [[ $AUDIT_BLOCK -eq 0 || $FORCE == true ]]; then
+    stop_backup_writers "${BACKUP_WRITER_UNITS[@]}" \
+        || fail "Could not verify that Topic Manager and its audit writers stopped before backup."
+fi
+
 info "Backing up to ${BACKUP_DIR} ..."
 cp -a "${CONFIG_DIR}/config.yaml" "${BACKUP_DIR}/etc/config.yaml"
 [[ -d "${CONFIG_DIR}/tls" ]] && cp -a "${CONFIG_DIR}/tls" "${BACKUP_DIR}/etc/tls"
@@ -2994,7 +3094,7 @@ shopt -u nullglob
 # Consistent SQLite snapshot via python3's stdlib — the sqlite3 CLI is NOT
 # installed on stock Ubuntu Server 24.04, and relying on it made this skip.
 if [[ -f "${APP_HOME}/data/tm.db" ]]; then
-    if python3 - "$APP_HOME" "$BACKUP_DIR" <<'PYBACKUP'
+    if /usr/bin/python3 -I - "$APP_HOME" "$BACKUP_DIR" <<'PYBACKUP'
 import sqlite3, sys
 src, dst = sys.argv[1] + "/data/tm.db", sys.argv[2] + "/data/tm.consistent.db"
 s = sqlite3.connect("file:%s?mode=ro" % src, uri=True)
@@ -3053,7 +3153,6 @@ backup_owned_artefacts "$BACKUP_DIR" "$INSTALLED_VER"
     echo "audit_blockers=${AUDIT_BLOCK}"
     echo "audit_warnings=${AUDIT_WARN}"
 } > "${BACKUP_DIR}/manifest/state.env"
-[[ -x "${VENV}/bin/pip" ]] && "${VENV}/bin/pip" freeze > "${BACKUP_DIR}/manifest/pip-freeze.txt" 2>/dev/null || true
 dpkg -l > "${BACKUP_DIR}/manifest/dpkg-list.txt" 2>/dev/null || true
 [[ -f "${FRONTEND_DIR}/lib/vue.global.prod.js" ]] && \
     sha256sum "${FRONTEND_DIR}/lib/vue.global.prod.js" > "${BACKUP_DIR}/manifest/vue.sha256" || true
@@ -3227,11 +3326,9 @@ fi
 phase "Phase 7 — Stop service and replace application"
 # =============================================================================
 
+verify_backup_writers_stopped "${BACKUP_WRITER_UNITS[@]}" \
+    || fail "A Topic Manager writer restarted after the backup."
 DESTRUCTIVE_STARTED=true
-systemctl stop "$SERVICE" 2>/dev/null || true
-# v1.2.0: and its socket, or the next request through nginx would start the
-# service again in the middle of the replacement (socket activation).
-systemctl stop "${SERVICE}.socket" 2>/dev/null || true
 info "Removing previous application files (config, data and certs are NOT touched) ..."
 rm -rf "$VENV" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py"
 rm -rf "${FRONTEND_DIR:?}"/*
@@ -3431,26 +3528,12 @@ phase "Phase 10 — Restore configuration, data, certs and permissions"
 # fixed list — an unconditional "key-pair match verified" is the same
 # misleading-claim defect this release exists to remove from die().
 TLS_RESULT="no TLS material in the backup"
-DB_RESULT="no audit database in the backup"
+DB_RESULT="no audit database on disk"
 EXTRA_N=0
 # =============================================================================
 
 info "Restoring config.yaml ..."
 cp -a "${BACKUP_DIR}/etc/config.yaml" "${CONFIG_DIR}/config.yaml"
-
-# The cluster store, before Phase 11 migrates. Restoring first is what
-# makes the migration idempotent across repeated upgrades: it sees the
-# profiles that already exist and leaves them alone.
-if [[ -d "${BACKUP_DIR}/etc/clusters.d" ]]; then
-    safe_install_dir 750 "$APP_USER" "$APP_USER" "$CLUSTERS_DIR"
-    cp -a "${BACKUP_DIR}/etc/clusters.d/." "${CLUSTERS_DIR}/"
-    success "Cluster profiles restored"
-fi
-if [[ -d "${BACKUP_DIR}/data/cluster-certs" ]]; then
-    safe_install_dir 700 "$APP_USER" "$APP_USER" "$CERT_DIR"
-    cp -a "${BACKUP_DIR}/data/cluster-certs/." "${CERT_DIR}/"
-    success "Kafka TLS material restored"
-fi
 
 # The unit drop-in is configuration in the same class as config.yaml: Phase 9
 # replaced the unit file, and on a host that keeps TM_SECRET_KEY there this is
@@ -3459,14 +3542,10 @@ fi
 restore_dropin "$BACKUP_DIR"
 systemctl daemon-reload
 
-if [[ -f "${BACKUP_DIR}/data/tm.consistent.db" ]]; then
-    cp -a "${BACKUP_DIR}/data/tm.consistent.db" "${APP_HOME}/data/tm.db"
-    success "Audit database restored (consistent snapshot)"
-    DB_RESULT="restored from the consistent snapshot"
-elif [[ -f "${BACKUP_DIR}/data/tm.db" ]]; then
-    cp -a "${BACKUP_DIR}/data/tm.db" "${APP_HOME}/data/tm.db"
-    success "Audit database restored"
-    DB_RESULT="restored from the raw file copy"
+# Phase 7 leaves the live database, profiles and PEMs in place. Backup copies
+# are used only by restore_from_backup.
+if [[ -f "${APP_HOME}/data/tm.db" ]]; then
+    DB_RESULT="kept in place"
 fi
 
 if [[ -d "${BACKUP_DIR}/etc/tls" ]]; then
@@ -3529,9 +3608,9 @@ success "Re-applied recorded ownership/mode on ${RESTORED_N} paths"
 # other recorded path keeps the mode the replay gave it.
 normalise_frontend_ownership "$FRONTEND_DIR" "$WEB_USER"
 
-chown -R "${APP_USER}:${APP_USER}" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py"
-apply_baseline "${APP_HOME}/tm"     "$APP_USER" "$APP_USER" 755
-apply_baseline "${APP_HOME}/wsgi.py" "$APP_USER" "$APP_USER" 644
+# REG-0085 (v1.3.4): NOT the recorded owner either. Every host up to v1.3.3
+# recorded /opt/topic-manager, tm/ and wsgi.py as the service account's.
+APP_LOCK="$(lock_down_app_home "$APP_HOME" "$APP_USER")" || fail "The application code could not be made root-owned: ${APP_LOCK}"
 # REG-0078 (v1.3.3): NOT the recorded owner. Since v1.0.3 this chowned the
 # venv -R to the service account (only the directory itself was then put
 # back), so the account could rewrite its own code. The venv is root's, like
@@ -3678,6 +3757,12 @@ for _dbp in "${APP_HOME}/data:700" "${APP_HOME}/data/tm.db:600"; do
         printf '      %-14s %-3s %s  OK\n' "mode" "${_dbp##*:}" "${_dbp%:*}"
     else
         warn "      ${_dbp%:*} is ${_got}, expected ${_dbp##*:} ${APP_USER}"
+        PERM_FAIL=$((PERM_FAIL+1))
+    fi
+done
+for _p in "$APP_HOME" "${APP_HOME}/tm" "${APP_HOME}/wsgi.py" "$VENV"; do
+    if can_access "$APP_USER" -w "$_p"; then
+        warn "      ${APP_USER} can WRITE ${_p} (its own code); expected not"
         PERM_FAIL=$((PERM_FAIL+1))
     fi
 done

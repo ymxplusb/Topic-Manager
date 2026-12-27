@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 from datetime import datetime, timezone
 from .models import get_db
 
@@ -463,19 +464,44 @@ def count_rows(cfg):
         db.close()
 
 
-def export_audit_csv(cfg):
-    db = get_db(cfg)
-    rows = db.execute(
-        'SELECT ts, user, action, target, detail, cluster_id, source, outcome '
-        'FROM audit_log ORDER BY id DESC'
-    ).fetchall()
-    db.close()
+#: Rows read, and held in memory, at a time by the export.
+EXPORT_PAGE_ROWS = 1000
+
+
+def _csv_text(rows):
     buf = io.StringIO()
     writer = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator='\n')
-    writer.writerow(list(CSV_HEADER))
-    for r in rows:
-        writer.writerow([_csv_safe(c) for c in r])
+    writer.writerows(rows)
     return buf.getvalue()
+
+
+def _export_page(db, below):
+    """Up to EXPORT_PAGE_ROWS rows in descending id order."""
+    where, args = ('', ()) if below is None else ('WHERE id < ? ', (below,))
+    return db.execute(
+        'SELECT id, ts, user, action, target, detail, cluster_id, source, outcome '
+        'FROM audit_log ' + where + 'ORDER BY id DESC LIMIT ?',
+        args + (EXPORT_PAGE_ROWS,)).fetchall()
+
+
+def iter_audit_csv(cfg):
+    """Page through a private temporary SQLite snapshot. Release the source
+    before yielding so retention and audit writes can run during the download."""
+    snapshot = sqlite3.connect('')
+    try:
+        source = get_db(cfg)
+        try:
+            source.backup(snapshot, pages=256)
+        finally:
+            source.close()
+        rows = _export_page(snapshot, None)
+        yield _csv_text([CSV_HEADER] + [[_csv_safe(c) for c in r[1:]] for r in rows])
+        while len(rows) == EXPORT_PAGE_ROWS:
+            rows = _export_page(snapshot, rows[-1][0])
+            if rows:
+                yield _csv_text([_csv_safe(c) for c in r[1:]] for r in rows)
+    finally:
+        snapshot.close()
 
 
 # ── v1.3.0 schema migration (DQ6, James 2026-10-02) ──────────────────────────
